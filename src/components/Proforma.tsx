@@ -8,7 +8,7 @@ import type { Proforma as ProformaType, ProformaUrun, Musteri, ProformaAyar, Ban
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
   Plus, X, Edit, Trash2, Check, FileText, FileDown, CheckCircle, User,
-  Circle, DollarSign, ChevronDown, Save, Search, Eye, Percent, Settings, Upload, PlusCircle
+  Circle, DollarSign, ChevronDown, Save, Search, Eye, Percent, Settings, Upload, PlusCircle, CalendarClock
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,6 +24,17 @@ import { cn } from '@/lib/utils';
 import { exportProformaToPdf } from '@/lib/export-pdf';
 import { v4 as uuidv4 } from 'uuid';
 import { Separator } from './ui/separator';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 const birimOptions = ["Adet", "Metre", "Kg"];
 
@@ -279,6 +290,7 @@ function ProformaContent({ onMessage, permissions }: Props) {
     genelToplamTL: 0,
     odemeSekli: 'Peşin',
     teslimKosullari: 'Depo Teslim',
+    teslimTarihi: '', // Initialize delivery date
     notlar: '',
     durum: 'teklif',
   };
@@ -452,9 +464,12 @@ function ProformaContent({ onMessage, permissions }: Props) {
 
         transaction.update(proformaDocRef, { durum: 'onaylandi' });
 
+        const currentMusteri = musteriler?.find(m => m.id === proforma.musteriId);
+
         const yeniSiparis = {
           musteri_id: proforma.musteriId,
           musteri_adi: proforma.musteriAdi,
+          musteri_kodu: currentMusteri?.kod || '', // Add customer code
           urunler: proforma.urunler.map(urun => ({
             urun_tipi: urun.urun_tipi,
             urun_detay: urun.urun_detay,
@@ -462,6 +477,7 @@ function ProformaContent({ onMessage, permissions }: Props) {
           })),
           durum: 'beklemede' as const,
           siparis_tarihi: new Date().toISOString(),
+          teslim_tarihi: proforma.teslimTarihi || '',
           notlar: `Proforma No: ${proforma.proformaNo}\n${proforma.notlar || ''}`,
           olusturan_kullanici: proforma.olusturanKullanici,
           proforma_no: proforma.proformaNo
@@ -516,6 +532,7 @@ function ProformaContent({ onMessage, permissions }: Props) {
               <CardTitle>{proforma.proformaNo}</CardTitle>
               <p className="text-sm text-muted-foreground">{proforma.musteriAdi}</p>
               <p className="text-xs text-muted-foreground">{new Date(proforma.proformaTarihi).toLocaleDateString('tr-TR')}</p>
+              {proforma.teslimTarihi && <p className="text-xs font-semibold text-blue-600 mt-1">Teslim: {new Date(proforma.teslimTarihi).toLocaleDateString('tr-TR')}</p>}
             </div>
             <span className={`px-3 py-1 rounded-full text-xs font-medium ${proforma.durum === 'teklif' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}>
               {proforma.durum === 'teklif' ? 'Teklif' : 'Onaylandı'}
@@ -535,7 +552,23 @@ function ProformaContent({ onMessage, permissions }: Props) {
               <Button variant="outline" size="sm" onClick={() => handleOpenForm(proforma)}><Edit size={14} /> Düzenle</Button>
             )}
             {permissions.delete && (
-              <Button variant="destructive" size="sm" onClick={() => handleDelete(proforma.id)}><Trash2 size={14} /> Sil</Button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="destructive" size="sm"><Trash2 size={14} /> Sil</Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Emin misiniz?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Bu işlem geri alınamaz. Proforma kalıcı olarak silinecektir.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>İptal</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => handleDelete(proforma.id)} className="bg-destructive hover:bg-destructive/90">Sil</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             )}
             {proforma.durum === 'teklif' && permissions.edit && (
               <Button variant="default" size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => handleApprove(proforma)}>
@@ -734,6 +767,12 @@ function ProformaContent({ onMessage, permissions }: Props) {
                 <label className="text-sm font-medium">KDV Oranı (%)</label>
                 <div className="relative">
                   <Input type="number" value={formData.kdvOrani} onChange={(e) => setFormData({ ...formData, kdvOrani: parseFloat(e.target.value) || 0 })} />
+                </div>
+              </div>
+              <div className='md:col-span-1'>
+                <label className="text-sm font-medium">Teslim Tarihi</label>
+                <div className="relative">
+                  <Input type="date" value={formData.teslimTarihi || ''} onChange={(e) => setFormData({ ...formData, teslimTarihi: e.target.value })} />
                 </div>
               </div>
             </div>

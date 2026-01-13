@@ -8,7 +8,7 @@ import type { Siparis as SiparisType, UrunDetay, Musteri, SiparisUrun } from '@/
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
   Plus, X, Edit2, Check, Clock, Package as PackageIcon,
-  XCircle, Truck, User, Search, Eye, Trash2
+  XCircle, Truck, User, Search, Eye, Trash2, CalendarClock, FileDown
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,19 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { cn } from '@/lib/utils';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Separator } from './ui/separator';
+import { exportHazirlananSiparislerToPdf } from '@/lib/siparis-export-pdf';
 
 
 interface Props {
@@ -82,6 +95,84 @@ export function Siparisler({ onMessage, permissions }: Props) {
     setEditingUrunIndex(null);
   };
 
+  const [showProductionDialog, setShowProductionDialog] = useState(false);
+  const [productionNotes, setProductionNotes] = useState<Record<string, string>>({});
+  const [productionDialogSiparisler, setProductionDialogSiparisler] = useState<SiparisType[]>([]);
+
+  const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+
+  const handleOpenProductionDialog = (siparisler: SiparisType[]) => {
+    setProductionDialogSiparisler(siparisler);
+    const initialNotes: Record<string, string> = {};
+    siparisler.forEach((siparis, sIndex) => {
+      siparis.urunler.forEach((urun, uIndex) => {
+        if (urun.uretim_notu) {
+          initialNotes[`${siparis.id}-${uIndex}`] = urun.uretim_notu;
+        }
+      });
+    });
+    setProductionNotes(initialNotes);
+    setHasUnsavedChanges(false);
+    setShowProductionDialog(true);
+  };
+
+  const handleCloseProductionDialogrequest = (open: boolean) => {
+    if (!open) {
+      if (hasUnsavedChanges) {
+        setShowCloseConfirmation(true);
+      } else {
+        setShowProductionDialog(false);
+      }
+    } else {
+      setShowProductionDialog(true);
+    }
+  };
+
+  const handleDiscardClose = () => {
+    setShowCloseConfirmation(false);
+    setShowProductionDialog(false);
+    setHasUnsavedChanges(false);
+  }
+
+  const handleSaveAndClose = async () => {
+    await handleSaveProductionNotes();
+    setShowCloseConfirmation(false);
+    setShowProductionDialog(false);
+    setHasUnsavedChanges(false);
+  }
+
+  const handleSaveProductionNotes = async () => {
+    try {
+      const updates = productionDialogSiparisler.map(async (siparis) => {
+        const updatedUrunler = siparis.urunler.map((urun, uIndex) => {
+          const noteKey = `${siparis.id}-${uIndex}`;
+          // Only update if there is a note in the state, otherwise keep existing (or undefined)
+          // Actually, state represents the current truthbox for the dialog.
+          // If it's in state, use it. If not, it means it's empty or untouched. 
+          // However, we populated state with existing notes. So state is the source of truth.
+          return {
+            ...urun,
+            uretim_notu: productionNotes[noteKey] || ''
+          };
+        });
+
+        // Optimistic update for UI (optional but good practice)
+        // But here we need to write to Firestore
+        if (firestore) {
+          await updateDocumentNonBlocking(doc(firestore, 'siparisler', siparis.id), { urunler: updatedUrunler });
+        }
+      });
+
+      await Promise.all(updates);
+      onMessage("Üretim notları başarıyla kaydedildi.");
+      setHasUnsavedChanges(false);
+    } catch (error) {
+      console.error("Notlar kaydedilirken hata:", error);
+      onMessage("Notlar kaydedilirken bir hata oluştu.");
+    }
+  };
+
   const handleEditUrun = (index: number) => {
     setEditingUrunIndex(index);
     setNewUrun({ ...formData.urunler[index] });
@@ -109,6 +200,7 @@ export function Siparisler({ onMessage, permissions }: Props) {
     const dataToSave = {
       musteri_id: formData.musteri_id,
       musteri_adi: selectedMusteri.ad,
+      musteri_kodu: selectedMusteri.kod || '', // Save the code if exists
       urunler: formData.urunler,
       durum: 'beklemede',
       teslim_tarihi: formData.teslim_tarihi || '',
@@ -223,7 +315,12 @@ export function Siparisler({ onMessage, permissions }: Props) {
         <div className="flex items-start justify-between mb-3">
           <div className="flex-1">
             <div className="flex items-center gap-3 mb-2">
-              <h3 className="text-lg font-semibold">{siparis.musteri_adi}</h3>
+              <h3 className="text-lg font-semibold">
+                {currentUser?.permissions.proforma.view
+                  ? siparis.musteri_adi
+                  : (siparis.musteri_kodu ? `Müşteri Kodu: ${siparis.musteri_kodu}` : 'Kod Yok')
+                }
+              </h3>
               {getStatusBadge(siparis.durum)}
             </div>
             <div className="space-y-3 text-sm text-muted-foreground">
@@ -238,7 +335,12 @@ export function Siparisler({ onMessage, permissions }: Props) {
               </div>
               <p><strong>Sipariş Tarihi:</strong> {new Date(siparis.siparis_tarihi).toLocaleString('tr-TR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
               {siparis.teslim_tarihi && (
-                <p><strong>İstenen Teslim:</strong> {new Date(siparis.teslim_tarihi).toLocaleDateString('tr-TR')}</p>
+                <div className="mt-2 p-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
+                  <p className="text-blue-700 dark:text-blue-300 font-bold flex items-center gap-2">
+                    <CalendarClock size={16} />
+                    Teslim Tarihi: {new Date(siparis.teslim_tarihi).toLocaleDateString('tr-TR')}
+                  </p>
+                </div>
               )}
               {siparis.olusturan_kullanici && (
                 <p><strong>Oluşturan:</strong> {siparis.olusturan_kullanici}</p>
@@ -264,7 +366,25 @@ export function Siparisler({ onMessage, permissions }: Props) {
                 <Button onClick={() => handleStatusChange(siparis.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
               </>
             )}
-            {permissions.delete && <Button onClick={() => handleDelete(siparis.id)} size="sm" variant="ghost" className="text-red-500 hover:text-red-600"><X size={14} /> Sil</Button>}
+            {permissions.delete && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="sm" variant="ghost" className="text-red-500 hover:text-red-600"><X size={14} /> Sil</Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Emin misiniz?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Bu işlem geri alınamaz. Sipariş kalıcı olarak silinecektir.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>İptal</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => handleDelete(siparis.id)} className="bg-red-600 hover:bg-red-700">Sil</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
           </div>
         </div>
       </CardContent>
@@ -273,7 +393,12 @@ export function Siparisler({ onMessage, permissions }: Props) {
 
   const renderTamamlananSiparisRow = (siparis: SiparisType) => (
     <TableRow key={siparis.id}>
-      <TableCell className="font-medium">{siparis.musteri_adi}</TableCell>
+      <TableCell className="font-medium">
+        {currentUser?.permissions.proforma.view
+          ? siparis.musteri_adi
+          : (siparis.musteri_kodu ? `Müşteri Kodu: ${siparis.musteri_kodu}` : 'Kod Yok')
+        }
+      </TableCell>
       <TableCell>{siparis.proforma_no || siparis.id.substring(0, 6)}</TableCell>
       <TableCell>{new Date(siparis.teslim_edilen_tarih || siparis.siparis_tarihi).toLocaleDateString('tr-TR')}</TableCell>
       <TableCell className="text-right">
@@ -284,7 +409,12 @@ export function Siparisler({ onMessage, permissions }: Props) {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Sipariş Detayı: {siparis.proforma_no || siparis.id.substring(0, 6)}</DialogTitle>
-              <DialogDescription>{siparis.musteri_adi}</DialogDescription>
+              <DialogDescription>
+                {currentUser?.permissions.proforma.view
+                  ? siparis.musteri_adi
+                  : (siparis.musteri_kodu ? `Müşteri Kodu: ${siparis.musteri_kodu}` : 'Kod Yok')
+                }
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <h4 className="font-semibold">Ürünler</h4>
@@ -298,7 +428,23 @@ export function Siparisler({ onMessage, permissions }: Props) {
           </DialogContent>
         </Dialog>
         {permissions.delete && (
-          <Button variant="ghost" size="icon" onClick={() => handleDelete(siparis.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="ghost" size="icon"><Trash2 className="h-4 w-4 text-red-500" /></Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Emin misiniz?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Bu işlem geri alınamaz. Sipariş kalıcı olarak silinecektir.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>İptal</AlertDialogCancel>
+                <AlertDialogAction onClick={() => handleDelete(siparis.id)} className="bg-red-600 hover:bg-red-700">Sil</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         )}
       </TableCell>
     </TableRow>
@@ -324,7 +470,19 @@ export function Siparisler({ onMessage, permissions }: Props) {
         <Dialog open={showForm} onOpenChange={setShowForm}>
           <DialogContent className="max-w-3xl">
             <DialogHeader>
-              <DialogTitle>{editingId ? 'Sipariş Düzenle' : 'Yeni Sipariş'}</DialogTitle>
+              <DialogTitle className="flex justify-between items-center pr-8">
+                <span>{editingId ? 'Sipariş Düzenle' : 'Yeni Sipariş'}</span>
+                {editingId && (
+                  <Button onClick={() => {
+                    const siparis = filteredSiparisler.find(s => s.id === editingId);
+                    if (siparis) {
+                      handleOpenProductionDialog([siparis]);
+                    }
+                  }} variant="outline" size="sm" className="gap-2 ml-4">
+                    <FileDown size={16} /> Üretim Çıktısı (PDF)
+                  </Button>
+                )}
+              </DialogTitle>
             </DialogHeader>
             <div className="py-4 space-y-4 max-h-[70vh] overflow-y-auto pr-2">
 
@@ -482,6 +640,11 @@ export function Siparisler({ onMessage, permissions }: Props) {
             {bekleyenSiparisler.length === 0 && <p className="text-center text-muted-foreground py-8">Beklemede sipariş yok.</p>}
           </TabsContent>
           <TabsContent value="hazirlananlar" className="pt-4 grid gap-4">
+            <div className="flex justify-end mb-2">
+              <Button onClick={() => handleOpenProductionDialog(hazırlananSiparisler)} variant="outline" size="sm" className="gap-2">
+                <FileDown size={16} /> Üretim Listesi Görüntüle
+              </Button>
+            </div>
             {hazırlananSiparisler.map(renderSiparisKarti)}
             {hazırlananSiparisler.length === 0 && <p className="text-center text-muted-foreground py-8">Hazırlanan sipariş yok.</p>}
           </TabsContent>
@@ -518,6 +681,82 @@ export function Siparisler({ onMessage, permissions }: Props) {
           </div>
         </CardContent>
       </Card>
-    </div>
+
+      <Dialog open={showProductionDialog} onOpenChange={handleCloseProductionDialogrequest}>
+        <DialogContent className="max-w-4xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Üretim Listesi Hazırlama</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-6">
+            {productionDialogSiparisler.map((siparis, sIndex) => (
+              <div key={siparis.id} className="border rounded-md p-4">
+                <div className="flex justify-between items-center mb-2 font-semibold">
+                  <span>{siparis.musteri_kodu ? `MUSTERI KODU: ${siparis.musteri_kodu}` : (siparis.musteri_adi || 'MUSTERI ISMI GIZLI')}</span>
+                  <span className="text-sm text-muted-foreground">{siparis.proforma_no || ''}</span>
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Ürün Detayı</TableHead>
+                      <TableHead className="w-[100px]">Miktar</TableHead>
+                      <TableHead className="w-[200px]">Üretim Notu</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {siparis.urunler.map((urun, uIndex) => {
+                      const noteKey = `${siparis.id}-${uIndex}`;
+                      const desc = `${urun.urun_tipi === 'boru' ? 'BORU' : 'CUBUK'} ${urun.urun_detay.renk || ''} Ø${urun.urun_detay.cap || ''} ${urun.urun_tipi === 'boru' ? 'X' + urun.urun_detay.kalinlik : ''} L:${urun.urun_detay.boy || urun.urun_detay.uzunluk || ''}`;
+                      return (
+                        <TableRow key={uIndex}>
+                          <TableCell>{desc}</TableCell>
+                          <TableCell>{urun.adet} Adet</TableCell>
+                          <TableCell>
+                            <Input
+                              placeholder="Not..."
+                              value={productionNotes[noteKey] || ''}
+                              onChange={(e) => {
+                                setProductionNotes(prev => ({ ...prev, [noteKey]: e.target.value }));
+                                setHasUnsavedChanges(true);
+                              }}
+                            />
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => handleCloseProductionDialogrequest(false)}>Kapat</Button>
+            <Button onClick={handleSaveProductionNotes} className="bg-green-600 hover:bg-green-700 text-white">
+              <Check className="mr-2 h-4 w-4" /> Değişiklikleri Kaydet
+            </Button>
+            <Button onClick={() => {
+              exportHazirlananSiparislerToPdf(productionDialogSiparisler, productionNotes, (msg) => alert(msg));
+            }}>
+              <FileDown className="mr-2 h-4 w-4" /> PDF Olarak İndir
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={showCloseConfirmation} onOpenChange={setShowCloseConfirmation}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Kaydedilmemiş Değişiklikler</AlertDialogTitle>
+            <AlertDialogDescription>
+              Yaptığınız değişiklikler kaydedilmedi. Çıkmadan önce kaydetmek ister misiniz?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setShowCloseConfirmation(false)}>İptal</Button>
+            <Button variant="destructive" onClick={handleDiscardClose}>Kaydetme</Button>
+            <Button onClick={handleSaveAndClose} className="bg-green-600 hover:bg-green-700 text-white">Kaydet</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div >
   );
 }

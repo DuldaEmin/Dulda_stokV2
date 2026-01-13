@@ -17,6 +17,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 
 interface Props {
@@ -29,14 +40,14 @@ export function IcTalepler({ onMessage, permissions }: Props) {
   const { user: currentUser } = useAuth();
 
   const baseTaleplerRef = useMemoFirebase(() => firestore ? collection(firestore, 'icTalepler') : null, [firestore]);
-  
+
   const taleplerQuery = useMemoFirebase(() => {
     if (!baseTaleplerRef || !currentUser) return null;
-    
+
     if (permissions.view) {
-        return baseTaleplerRef;
+      return baseTaleplerRef;
     }
-    
+
     return query(baseTaleplerRef, where('talep_eden_kullanici_id', '==', currentUser.firebaseUid || ''));
   }, [baseTaleplerRef, currentUser?.firebaseUid, permissions.view]);
 
@@ -64,7 +75,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     setShowForm(false);
     setEditingId(null);
   };
-  
+
   const handleSubmit = async () => {
     if (!formData.adet || !currentUser || !currentUser.firebaseUid) {
       onMessage('Adet zorunludur ve kullanıcı girişi gereklidir.');
@@ -77,7 +88,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     if (formData.renk) urun_detay.renk = formData.renk;
     if (formData.urun_tipi === 'boru' && formData.kalinlik) urun_detay.kalinlik = formData.kalinlik;
     if (formData.uzunluk) urun_detay.uzunluk = formData.uzunluk;
-    
+
     const adet = parseInt(formData.adet);
 
     const dataToSave = {
@@ -104,7 +115,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
       updateDocumentNonBlocking(docRef, updateData);
       onMessage('Talep güncellendi');
     } else {
-       addDocumentNonBlocking(baseTaleplerRef, {
+      addDocumentNonBlocking(baseTaleplerRef, {
         ...dataToSave,
         talep_tarihi: new Date().toISOString(),
       });
@@ -130,59 +141,59 @@ export function IcTalepler({ onMessage, permissions }: Props) {
 
   const handleStatusChange = async (id: string, newStatus: IcTalepType['durum']) => {
     if (!firestore) return;
-    
+
     if (newStatus === 'tamamlandi') {
-        const talep = talepler?.find(t => t.id === id);
-        if (!talep) {
-            onMessage("Talep bulunamadı.");
+      const talep = talepler?.find(t => t.id === id);
+      if (!talep) {
+        onMessage("Talep bulunamadı.");
+        return;
+      }
+
+      try {
+        await runTransaction(firestore, async (transaction) => {
+          const stokCollectionName = talep.urun_tipi === 'boru' ? 'boruStok' : 'cubukStok';
+          const stokRef = collection(firestore, stokCollectionName);
+
+          const queryConstraints: QueryConstraint[] = [];
+          if (talep.urun_detay.cap) queryConstraints.push(where('cap', '==', talep.urun_detay.cap));
+          if (talep.urun_detay.renk) queryConstraints.push(where('color', '==', talep.urun_detay.renk));
+          if (talep.urun_tipi === 'boru' && talep.urun_detay.kalinlik) {
+            queryConstraints.push(where('thickness', '==', talep.urun_detay.kalinlik));
+          }
+
+          if (queryConstraints.length === 0) {
+            onMessage("Stoktan düşülecek ürün detayları eksik. Ürün özel üretildi olarak varsayıldı.");
+            const talepRef = doc(firestore, 'icTalepler', id);
+            transaction.update(talepRef, { durum: 'tamamlandi' });
             return;
-        }
+          }
 
-        try {
-            await runTransaction(firestore, async (transaction) => {
-                const stokCollectionName = talep.urun_tipi === 'boru' ? 'boruStok' : 'cubukStok';
-                const stokRef = collection(firestore, stokCollectionName);
-                
-                const queryConstraints: QueryConstraint[] = [];
-                if (talep.urun_detay.cap) queryConstraints.push(where('cap', '==', talep.urun_detay.cap));
-                if (talep.urun_detay.renk) queryConstraints.push(where('color', '==', talep.urun_detay.renk));
-                if (talep.urun_tipi === 'boru' && talep.urun_detay.kalinlik) {
-                    queryConstraints.push(where('thickness', '==', talep.urun_detay.kalinlik));
-                }
-                
-                if (queryConstraints.length === 0) {
-                     onMessage("Stoktan düşülecek ürün detayları eksik. Ürün özel üretildi olarak varsayıldı.");
-                     const talepRef = doc(firestore, 'icTalepler', id);
-                     transaction.update(talepRef, { durum: 'tamamlandi' });
-                     return; 
-                }
+          queryConstraints.push(limit(1));
+          const finalQuery = query(stokRef, ...queryConstraints);
 
-                queryConstraints.push(limit(1));
-                const finalQuery = query(stokRef, ...queryConstraints);
+          const stokDocs = await getDocs(finalQuery);
 
-                const stokDocs = await getDocs(finalQuery);
+          if (stokDocs.empty) {
+            onMessage("Stokta uygun ürün bulunamadı. Ürün özel üretildi olarak varsayıldı.");
+            const talepRef = doc(firestore, 'icTalepler', id);
+            transaction.update(talepRef, { durum: 'tamamlandi' });
+          } else {
+            const stokDoc = stokDocs.docs[0];
+            const stokData = stokDoc.data() as BoruStok | CubukStok;
+            if (stokData.adet < talep.adet) {
+              throw new Error(`Stok yetersiz. Stokta ${stokData.adet} adet var, talep edilen ${talep.adet}.`);
+            }
+            const newAdet = stokData.adet - talep.adet;
+            transaction.update(stokDoc.ref, { adet: newAdet });
 
-                if (stokDocs.empty) {
-                    onMessage("Stokta uygun ürün bulunamadı. Ürün özel üretildi olarak varsayıldı.");
-                    const talepRef = doc(firestore, 'icTalepler', id);
-                    transaction.update(talepRef, { durum: 'tamamlandi' });
-                } else {
-                    const stokDoc = stokDocs.docs[0];
-                    const stokData = stokDoc.data() as BoruStok | CubukStok;
-                    if (stokData.adet < talep.adet) {
-                        throw new Error(`Stok yetersiz. Stokta ${stokData.adet} adet var, talep edilen ${talep.adet}.`);
-                    }
-                    const newAdet = stokData.adet - talep.adet;
-                    transaction.update(stokDoc.ref, { adet: newAdet });
-                    
-                    const talepRef = doc(firestore, 'icTalepler', id);
-                    transaction.update(talepRef, { durum: 'tamamlandi' });
-                }
-            });
-            onMessage(`Talep tamamlandı ve stok güncellendi.`);
-        } catch (error: any) {
-            onMessage(`Hata: ${error.message}`);
-        }
+            const talepRef = doc(firestore, 'icTalepler', id);
+            transaction.update(talepRef, { durum: 'tamamlandi' });
+          }
+        });
+        onMessage(`Talep tamamlandı ve stok güncellendi.`);
+      } catch (error: any) {
+        onMessage(`Hata: ${error.message}`);
+      }
     } else {
       const talepRef = doc(firestore, 'icTalepler', id);
       updateDocumentNonBlocking(talepRef, { durum: newStatus });
@@ -234,7 +245,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
   };
 
   const renderTalepKarti = (talep: IcTalepType) => (
-     <Card key={talep.id}>
+    <Card key={talep.id}>
       <CardContent className="p-5">
         <div className="flex items-start justify-between mb-3">
           <div className="flex-1">
@@ -256,22 +267,40 @@ export function IcTalepler({ onMessage, permissions }: Props) {
             </div>
           </div>
 
-            <div className="flex flex-col gap-2 ml-4">
-              {currentUser?.permissions.icTalepler.edit && talep.durum === 'beklemede' && permissions.edit && (
-                <>
-                  <Button onClick={() => handleStatusChange(talep.id, 'hazirlaniyor')} size="sm"><PackageIcon size={14} /> Hazırla</Button>
-                  <Button onClick={() => handleStatusChange(talep.id, 'iptal')} size="sm" variant="destructive"><XCircle size={14} /> İptal</Button>
-                </>
-              )}
-              {currentUser?.permissions.icTalepler.edit && talep.durum === 'hazirlaniyor' && permissions.edit && (
-                <>
-                  <Button onClick={() => handleStatusChange(talep.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700"><Truck size={14} /> Tamamla</Button>
-                  <Button onClick={() => handleStatusChange(talep.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
-                </>
-              )}
-              {permissions.edit && talep.durum === 'beklemede' && <Button onClick={() => handleEdit(talep)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
-              {permissions.delete && <Button onClick={() => handleDelete(talep.id)} size="sm" variant="ghost" className="text-red-500 hover:text-red-600"><X size={14} /> Sil</Button>}
-            </div>
+          <div className="flex flex-col gap-2 ml-4">
+            {currentUser?.permissions.icTalepler.edit && talep.durum === 'beklemede' && permissions.edit && (
+              <>
+                <Button onClick={() => handleStatusChange(talep.id, 'hazirlaniyor')} size="sm"><PackageIcon size={14} /> Hazırla</Button>
+                <Button onClick={() => handleStatusChange(talep.id, 'iptal')} size="sm" variant="destructive"><XCircle size={14} /> İptal</Button>
+              </>
+            )}
+            {currentUser?.permissions.icTalepler.edit && talep.durum === 'hazirlaniyor' && permissions.edit && (
+              <>
+                <Button onClick={() => handleStatusChange(talep.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700"><Truck size={14} /> Tamamla</Button>
+                <Button onClick={() => handleStatusChange(talep.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
+              </>
+            )}
+            {permissions.edit && talep.durum === 'beklemede' && <Button onClick={() => handleEdit(talep)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
+            {permissions.delete && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="sm" variant="ghost" className="text-red-500 hover:text-red-600"><X size={14} /> Sil</Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Emin misiniz?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Bu işlem geri alınamaz. İç talep kalıcı olarak silinecektir.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>İptal</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => handleDelete(talep.id)} className="bg-red-600 hover:bg-red-700">Sil</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
+          </div>
         </div>
       </CardContent>
     </Card>
@@ -311,32 +340,32 @@ export function IcTalepler({ onMessage, permissions }: Props) {
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
-               <div className="space-y-2">
+              <div className="space-y-2">
                 <label className="text-sm font-medium">Çap / Ebat</label>
                 <Input value={formData.cap} onChange={(e) => setFormData({ ...formData, cap: e.target.value })} placeholder={formData.urun_tipi === 'boru' ? 'Örn: 50' : 'Örn: 10'} />
               </div>
               {formData.urun_tipi === 'boru' && (
                 <div className="space-y-2">
-                    <label className="text-sm font-medium">Kalınlık (mm)</label>
-                    <Input value={formData.kalinlik} onChange={(e) => setFormData({ ...formData, kalinlik: e.target.value })} placeholder="Örn: 3" />
+                  <label className="text-sm font-medium">Kalınlık (mm)</label>
+                  <Input value={formData.kalinlik} onChange={(e) => setFormData({ ...formData, kalinlik: e.target.value })} placeholder="Örn: 3" />
                 </div>
               )}
             </div>
-             <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Renk</label>
                 <Input value={formData.renk} onChange={(e) => setFormData({ ...formData, renk: e.target.value })} placeholder="Örn: Şeffaf, Siyah" />
               </div>
-               <div className="space-y-2">
+              <div className="space-y-2">
                 <label className="text-sm font-medium">Boy (mm)</label>
                 <Input value={formData.uzunluk} onChange={(e) => setFormData({ ...formData, uzunluk: e.target.value })} placeholder={'Örn: 2000'} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                    <label className="text-sm font-medium">İstenen Teslim Tarihi</label>
-                    <Input type="date" value={formData.teslim_tarihi} onChange={(e) => setFormData({ ...formData, teslim_tarihi: e.target.value })} />
-                </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">İstenen Teslim Tarihi</label>
+                <Input type="date" value={formData.teslim_tarihi} onChange={(e) => setFormData({ ...formData, teslim_tarihi: e.target.value })} />
+              </div>
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Notlar</label>
@@ -349,7 +378,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      
+
       <Tabs defaultValue="beklemede" className="w-full">
         <TabsList>
           <TabsTrigger value="beklemede">Beklemede ({talepler?.filter(s => s.durum === 'beklemede').length ?? 0})</TabsTrigger>
@@ -357,16 +386,16 @@ export function IcTalepler({ onMessage, permissions }: Props) {
           <TabsTrigger value="tamamlandi">Geçmiş ({talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).length ?? 0})</TabsTrigger>
         </TabsList>
         <TabsContent value="beklemede" className="pt-4 grid gap-4">
-            {talepler?.filter(s => s.durum === 'beklemede').map(renderTalepKarti)}
-            {(talepler?.filter(s => s.durum === 'beklemede').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Beklemede talep yok.</p>}
+          {talepler?.filter(s => s.durum === 'beklemede').map(renderTalepKarti)}
+          {(talepler?.filter(s => s.durum === 'beklemede').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Beklemede talep yok.</p>}
         </TabsContent>
         <TabsContent value="hazirlaniyor" className="pt-4 grid gap-4">
-            {talepler?.filter(s => s.durum === 'hazirlaniyor').map(renderTalepKarti)}
-            {(talepler?.filter(s => s.durum === 'hazirlaniyor').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Hazırlanan talep yok.</p>}
+          {talepler?.filter(s => s.durum === 'hazirlaniyor').map(renderTalepKarti)}
+          {(talepler?.filter(s => s.durum === 'hazirlaniyor').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Hazırlanan talep yok.</p>}
         </TabsContent>
         <TabsContent value="tamamlandi" className="pt-4 grid gap-4">
-            {talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).map(renderTalepKarti)}
-            {(talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Geçmiş talep yok.</p>}
+          {talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).map(renderTalepKarti)}
+          {(talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Geçmiş talep yok.</p>}
         </TabsContent>
       </Tabs>
     </div>

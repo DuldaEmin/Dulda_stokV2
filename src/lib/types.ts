@@ -10,7 +10,7 @@ export type BoruStok = {
 };
 
 export type CubukStok = {
-  id:string;
+  id: string;
   cap: string;
   length: string;
   color: string;
@@ -29,27 +29,30 @@ export interface UrunDetay {
 }
 
 export interface Musteri {
-    id: string;
-    ad: string;
-    yetkili_kisi?: string;
-    telefon?: string;
-    email?: string;
-    adres?: string;
-    notlar?: string;
-    iskontoOrani?: number;
+  id: string;
+  ad: string;
+  kod?: string; // New Customer Code
+  yetkili_kisi?: string;
+  telefon?: string;
+  email?: string;
+  adres?: string;
+  notlar?: string;
+  iskontoOrani?: number;
 }
 
 export interface SiparisUrun {
   urun_tipi: 'boru' | 'cubuk';
   urun_detay: UrunDetay;
   adet: number;
+  uretim_notu?: string;
 }
 
 
 export interface Siparis {
   id: string;
-  musteri_id: string; 
+  musteri_id: string;
   musteri_adi: string; // Denormalized for display purposes
+  musteri_kodu?: string; // Denormalized customer code for privacy
   urunler: SiparisUrun[]; // Changed from single product to an array
   durum: 'beklemede' | 'hazirlaniyor' | 'tamamlandi' | 'iptal';
   siparis_tarihi: string;
@@ -76,14 +79,14 @@ export interface IcTalep {
 }
 
 export interface FiyatListesiUrunu {
-    id: string;
-    urun_tipi: 'boru' | 'cubuk';
-    urun_detay: UrunDetay;
-    birimFiyat: number;
+  id: string;
+  urun_tipi: 'boru' | 'cubuk';
+  urun_detay: UrunDetay;
+  birimFiyat: number;
 }
 
 export interface ProformaUrun {
-  id: string; 
+  id: string;
   urun_tipi: 'boru' | 'cubuk';
   urun_detay: UrunDetay;
   adet: number;
@@ -109,22 +112,23 @@ export interface Proforma {
   genelToplamTL: number;
   odemeSekli: string;
   teslimKosullari: string;
+  teslimTarihi?: string; // Delivery Date
   notlar?: string;
   durum: 'teklif' | 'onaylandi';
   olusturanKullanici: string;
 }
 
 export interface BankaHesabi {
-    id: string;
-    bankaAdi: string;
-    subeKodu: string;
-    hesapNo: string;
-    iban: string;
+  id: string;
+  bankaAdi: string;
+  subeKodu: string;
+  hesapNo: string;
+  iban: string;
 }
 
 export interface ProformaAyar {
-    id: string;
-    logoBase64?: string;
-    notlar?: string;
-    bankaHesaplari?: BankaHesabi[];
+  id: string;
+  logoBase64?: string;
+  notlar?: string;
+  bankaHesaplari?: BankaHesabi[];
 }
