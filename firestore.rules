@@ -1,0 +1,78 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    // Helper function to get user's permission document
+    function getPermissions() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.permissions;
+    }
+    
+    match /users/{userId} {
+      // A user can create their own permission document on first login.
+      allow create: if isSignedIn() && isOwner(userId);
+      // Allow users to read their own permission document
+      allow get: if isSignedIn() && isOwner(userId);
+      // Only allow admins to list users or update other users' permissions
+      allow list, update: if isSignedIn() && getPermissions().yonetimPaneli.edit == true;
+      // Allow admin to delete user documents (doesn't delete auth user)
+      allow delete: if isSignedIn() && getPermissions().yonetimPaneli.delete == true;
+    }
+
+    match /boruStok/{docId} {
+      allow read, write: if isSignedIn() && (getPermissions().boruStok.view == true || getPermissions().boruStok.add == true || getPermissions().boruStok.edit == true || getPermissions().boruStok.delete == true);
+    }
+    
+    match /cubukStok/{docId} {
+      allow read, write: if isSignedIn() && (getPermissions().cubukStok.view == true || getPermissions().cubukStok.add == true || getPermissions().cubukStok.edit == true || getPermissions().cubukStok.delete == true);
+    }
+
+    match /siparisler/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().siparisler.view == true;
+    }
+    
+    match /icTalepler/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().icTalepler.view == true;
+    }
+    
+    match /musteriler/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().musteriler.view == true;
+    }
+
+    match /proformalar/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().proforma.view == true;
+    }
+
+    match /fiyatListesi/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().fiyatListesi.view == true;
+    }
+
+    match /colorOptions/{docId} {
+        allow read, write: if isSignedIn();
+    }
+    
+    match /proformaAyarlari/{docId} {
+        allow read, write: if isSignedIn() && getPermissions().proforma.edit == true;
+    }
+
+    // --- Maliyet Analizi Modülü ---
+    match /components/{docId} {
+      allow read, write: if isSignedIn() && getPermissions().yonetimPaneli.view == true;
+    }
+    match /products/{docId} {
+      allow read, write: if isSignedIn() && getPermissions().yonetimPaneli.view == true;
+    }
+    match /salesReports/{docId} {
+      allow read, write: if isSignedIn() && getPermissions().yonetimPaneli.view == true;
+    }
+  }
+}

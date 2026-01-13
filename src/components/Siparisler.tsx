@@ -1,0 +1,523 @@
+'use client';
+import { useState, useMemo } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
+import { useFirestore, useCollection, useMemoFirebase } from '@/firebase';
+import { collection, doc } from 'firebase/firestore';
+import { addDocumentNonBlocking, updateDocumentNonBlocking, deleteDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import type { Siparis as SiparisType, UrunDetay, Musteri, SiparisUrun } from '@/lib/types';
+import type { ActionPermissions } from '@/contexts/AuthContext';
+import {
+  Plus, X, Edit2, Check, Clock, Package as PackageIcon,
+  XCircle, Truck, User, Search, Eye, Trash2
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { cn } from '@/lib/utils';
+
+
+interface Props {
+  onMessage: (msg: string) => void;
+  permissions: ActionPermissions;
+}
+
+export function Siparisler({ onMessage, permissions }: Props) {
+  const firestore = useFirestore();
+  const { user: currentUser } = useAuth();
+
+  const siparislerRef = useMemoFirebase(() => firestore ? collection(firestore, 'siparisler') : null, [firestore]);
+  const { data: siparisler, isLoading: loadingSiparisler } = useCollection<SiparisType>(siparislerRef);
+
+  const musterilerRef = useMemoFirebase(() => firestore ? collection(firestore, 'musteriler') : null, [firestore]);
+  const { data: musteriler, isLoading: loadingMusteriler } = useCollection<Musteri>(musterilerRef);
+
+
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const initialFormState = {
+    musteri_id: '',
+    musteri_adi: '',
+    urunler: [] as SiparisUrun[],
+    teslim_tarihi: '',
+    notlar: ''
+  };
+
+  const initialUrunState: SiparisUrun = {
+    urun_tipi: 'boru',
+    urun_detay: { cap: '', kalinlik: '', renk: '', uzunluk: '2000' },
+    adet: 1,
+  }
+
+  const [formData, setFormData] = useState(initialFormState);
+  const [newUrun, setNewUrun] = useState<SiparisUrun>(initialUrunState);
+  const [editingUrunIndex, setEditingUrunIndex] = useState<number | null>(null);
+  const [popoverOpen, setPopoverOpen] = useState(false)
+
+  const resetForm = () => {
+    setFormData(initialFormState);
+    setNewUrun(initialUrunState);
+    setEditingUrunIndex(null);
+    setShowForm(false);
+    setEditingId(null);
+  };
+
+  const handleUrunSubmit = () => {
+    let urunler = [...formData.urunler];
+    if (editingUrunIndex !== null) {
+      urunler[editingUrunIndex] = newUrun;
+    } else {
+      urunler.push({ ...newUrun });
+    }
+    setFormData({ ...formData, urunler });
+    setNewUrun(initialUrunState);
+    setEditingUrunIndex(null);
+  };
+
+  const handleEditUrun = (index: number) => {
+    setEditingUrunIndex(index);
+    setNewUrun({ ...formData.urunler[index] });
+  };
+
+  const handleRemoveUrun = (index: number) => {
+    const newUrunler = formData.urunler.filter((_, i) => i !== index);
+    setFormData({ ...formData, urunler: newUrunler });
+  };
+
+
+  const handleSubmit = async () => {
+    if (!formData.musteri_id || formData.urunler.length === 0) {
+      onMessage('Müşteri seçimi ve en az bir ürün eklenmesi zorunludur');
+      return;
+    }
+    if (!siparislerRef) return;
+
+    const selectedMusteri = musteriler?.find(m => m.id === formData.musteri_id);
+    if (!selectedMusteri) {
+      onMessage("Müşteri bulunamadı.");
+      return;
+    }
+
+    const dataToSave = {
+      musteri_id: formData.musteri_id,
+      musteri_adi: selectedMusteri.ad,
+      urunler: formData.urunler,
+      durum: 'beklemede',
+      teslim_tarihi: formData.teslim_tarihi || '',
+      notlar: formData.notlar || '',
+      olusturan_kullanici: currentUser?.username,
+    };
+
+    if (editingId) {
+      const docRef = doc(firestore, 'siparisler', editingId);
+      const originalOrder = siparisler?.find(s => s.id === editingId);
+      const updateData = {
+        ...dataToSave,
+        durum: originalOrder?.durum || 'beklemede',
+        olusturan_kullanici: originalOrder?.olusturan_kullanici || currentUser?.username, // Keep original creator on edit
+      };
+      updateDocumentNonBlocking(docRef, updateData);
+      onMessage('Sipariş güncellendi');
+    } else {
+      addDocumentNonBlocking(siparislerRef, {
+        ...dataToSave,
+        siparis_tarihi: new Date().toISOString(),
+      });
+      onMessage('Sipariş eklendi');
+    }
+    resetForm();
+  };
+
+  const handleEdit = (siparis: SiparisType) => {
+    setFormData({
+      musteri_id: siparis.musteri_id,
+      musteri_adi: siparis.musteri_adi,
+      urunler: siparis.urunler,
+      teslim_tarihi: siparis.teslim_tarihi ? new Date(siparis.teslim_tarihi).toISOString().split('T')[0] : '',
+      notlar: siparis.notlar || ''
+    });
+    setEditingId(siparis.id);
+    setShowForm(true);
+  };
+
+  const handleStatusChange = async (id: string, newStatus: SiparisType['durum']) => {
+    if (!firestore) return;
+    const updates: Partial<SiparisType> = {
+      durum: newStatus,
+    };
+
+    if (newStatus === 'tamamlandi') {
+      updates.teslim_edilen_tarih = new Date().toISOString();
+    }
+    const docRef = doc(firestore, 'siparisler', id);
+    updateDocumentNonBlocking(docRef, updates);
+    onMessage(`Sipariş durumu güncellendi: ${getStatusLabel(newStatus)}`);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!firestore) return;
+    const docRef = doc(firestore, 'siparisler', id);
+    deleteDocumentNonBlocking(docRef);
+    onMessage('Sipariş silindi');
+  };
+
+  const filteredSiparisler = useMemo(() => {
+    const list = siparisler?.filter(siparis =>
+      !searchTerm || siparis.musteri_adi.toLowerCase().includes(searchTerm.toLowerCase())
+    ) ?? [];
+    return list.sort((a, b) => new Date(b.siparis_tarihi).getTime() - new Date(a.siparis_tarihi).getTime());
+  }, [siparisler, searchTerm]);
+
+  const getStatusBadge = (durum: string) => {
+    const badges = {
+      beklemede: { bg: 'bg-yellow-100 dark:bg-yellow-900/50', text: 'text-yellow-700 dark:text-yellow-300', icon: Clock },
+      hazirlaniyor: { bg: 'bg-blue-100 dark:bg-blue-900/50', text: 'text-blue-700 dark:text-blue-300', icon: PackageIcon },
+      tamamlandi: { bg: 'bg-green-100 dark:bg-green-900/50', text: 'text-green-700 dark:text-green-300', icon: Check },
+      iptal: { bg: 'bg-red-100 dark:bg-red-900/50', text: 'text-red-700 dark:text-red-300', icon: XCircle }
+    };
+    const config = badges[durum as keyof typeof badges] || badges.beklemede;
+    const Icon = config.icon;
+    return (
+      <span className={`px-3 py-1 rounded-full text-xs font-medium ${config.bg} ${config.text} flex items-center gap-1`}>
+        <Icon size={14} />
+        {getStatusLabel(durum)}
+      </span>
+    );
+  };
+
+  const getStatusLabel = (durum: string) => {
+    const labels = {
+      beklemede: 'Beklemede',
+      hazirlaniyor: 'Hazırlanıyor',
+      tamamlandi: 'Tamamlandı',
+      iptal: 'İptal'
+    };
+    return labels[durum as keyof typeof labels] || 'Bilinmiyor';
+  };
+
+  const formatUrunDetay = (urun: SiparisUrun) => {
+    const { urun_tipi, urun_detay, adet } = urun;
+    const parts = [];
+    if (urun_detay.cap) parts.push(`Ø${urun_detay.cap}`);
+    if (urun_tipi === 'boru' && urun_detay.kalinlik) parts.push(`Kalınlık: ${urun_detay.kalinlik}`);
+    if (urun_detay.renk) parts.push(urun_detay.renk);
+    if (urun_detay.uzunluk) parts.push(`Boy: ${urun_detay.uzunluk}mm`);
+
+    const tip = urun_tipi === 'boru' ? 'Boru' : 'Çubuk';
+    const adetText = `${adet} adet`;
+
+    return `${adetText} ${tip} - ${parts.join(' | ') || '-'}`;
+  };
+
+  const renderSiparisKarti = (siparis: SiparisType) => (
+    <Card key={siparis.id}>
+      <CardContent className="p-5">
+        <div className="flex items-start justify-between mb-3">
+          <div className="flex-1">
+            <div className="flex items-center gap-3 mb-2">
+              <h3 className="text-lg font-semibold">{siparis.musteri_adi}</h3>
+              {getStatusBadge(siparis.durum)}
+            </div>
+            <div className="space-y-3 text-sm text-muted-foreground">
+              <p><strong>Sipariş No:</strong> {siparis.proforma_no || siparis.id.substring(0, 6)}</p>
+              <div className="border-t pt-3 mt-3">
+                <h4 className="font-semibold text-foreground mb-2">Ürünler:</h4>
+                <ul className="space-y-2 list-disc list-inside">
+                  {siparis.urunler.map((urun, index) => (
+                    <li key={index}>{formatUrunDetay(urun)}</li>
+                  ))}
+                </ul>
+              </div>
+              <p><strong>Sipariş Tarihi:</strong> {new Date(siparis.siparis_tarihi).toLocaleString('tr-TR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
+              {siparis.teslim_tarihi && (
+                <p><strong>İstenen Teslim:</strong> {new Date(siparis.teslim_tarihi).toLocaleDateString('tr-TR')}</p>
+              )}
+              {siparis.olusturan_kullanici && (
+                <p><strong>Oluşturan:</strong> {siparis.olusturan_kullanici}</p>
+              )}
+              {siparis.notlar && (
+                <p><strong>Not:</strong> {siparis.notlar}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 ml-4">
+            {siparis.durum === 'beklemede' && permissions.edit && (
+              <>
+                <Button onClick={() => handleStatusChange(siparis.id, 'hazirlaniyor')} size="sm"><PackageIcon size={14} /> Hazırla</Button>
+                <Button onClick={() => handleEdit(siparis)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>
+                <Button onClick={() => handleStatusChange(siparis.id, 'iptal')} size="sm" variant="destructive"><XCircle size={14} /> İptal</Button>
+              </>
+            )}
+            {siparis.durum === 'hazirlaniyor' && permissions.edit && (
+              <>
+                <Button onClick={() => handleStatusChange(siparis.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700"><Truck size={14} /> Teslim Et</Button>
+                <Button onClick={() => handleEdit(siparis)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>
+                <Button onClick={() => handleStatusChange(siparis.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
+              </>
+            )}
+            {permissions.delete && <Button onClick={() => handleDelete(siparis.id)} size="sm" variant="ghost" className="text-red-500 hover:text-red-600"><X size={14} /> Sil</Button>}
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+
+  const renderTamamlananSiparisRow = (siparis: SiparisType) => (
+    <TableRow key={siparis.id}>
+      <TableCell className="font-medium">{siparis.musteri_adi}</TableCell>
+      <TableCell>{siparis.proforma_no || siparis.id.substring(0, 6)}</TableCell>
+      <TableCell>{new Date(siparis.teslim_edilen_tarih || siparis.siparis_tarihi).toLocaleDateString('tr-TR')}</TableCell>
+      <TableCell className="text-right">
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="ghost" size="icon"><Eye className="h-4 w-4" /></Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Sipariş Detayı: {siparis.proforma_no || siparis.id.substring(0, 6)}</DialogTitle>
+              <DialogDescription>{siparis.musteri_adi}</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-4">
+              <h4 className="font-semibold">Ürünler</h4>
+              <ul className="space-y-2 list-disc list-inside bg-muted p-4 rounded-md">
+                {siparis.urunler.map((urun, index) => (
+                  <li key={index}>{formatUrunDetay(urun)}</li>
+                ))}
+              </ul>
+              {siparis.notlar && <p><strong>Not:</strong> {siparis.notlar}</p>}
+            </div>
+          </DialogContent>
+        </Dialog>
+        {permissions.delete && (
+          <Button variant="ghost" size="icon" onClick={() => handleDelete(siparis.id)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+
+
+  if (loadingSiparisler || loadingMusteriler) {
+    return <div className="text-center py-8 text-muted-foreground">Yükleniyor...</div>;
+  }
+
+  const bekleyenSiparisler = filteredSiparisler.filter(s => s.durum === 'beklemede');
+  const hazırlananSiparisler = filteredSiparisler.filter(s => s.durum === 'hazirlaniyor');
+  const tamamlananSiparisler = filteredSiparisler.filter(s => s.durum === 'tamamlandi' || s.durum === 'iptal');
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <div className="flex items-center justify-between mb-6">
+          <h2 className="text-2xl font-bold">Sipariş Yönetimi</h2>
+          {permissions.add && <Button onClick={() => { resetForm(); setShowForm(true); }}><Plus size={20} /> Yeni Sipariş</Button>}
+        </div>
+
+        <Dialog open={showForm} onOpenChange={setShowForm}>
+          <DialogContent className="max-w-3xl">
+            <DialogHeader>
+              <DialogTitle>{editingId ? 'Sipariş Düzenle' : 'Yeni Sipariş'}</DialogTitle>
+            </DialogHeader>
+            <div className="py-4 space-y-4 max-h-[70vh] overflow-y-auto pr-2">
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Müşteri Seçimi *</label>
+                <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="outline"
+                      role="combobox"
+                      className={cn(
+                        "w-full justify-between",
+                        !formData.musteri_id && "text-muted-foreground"
+                      )}
+                    >
+                      {formData.musteri_id
+                        ? musteriler?.find(
+                          (m) => m.id === formData.musteri_id
+                        )?.ad
+                        : "Müşteri Seçiniz"}
+                      <User className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
+                    <Command>
+                      <CommandInput placeholder="Müşteri ara..." />
+                      <CommandList>
+                        <CommandEmpty>Müşteri bulunamadı.</CommandEmpty>
+                        <CommandGroup>
+                          {musteriler?.map((m) => (
+                            <CommandItem
+                              key={m.id}
+                              value={m.ad}
+                              onSelect={() => {
+                                setFormData({ ...formData, musteri_id: m.id, musteri_adi: m.ad });
+                                setPopoverOpen(false);
+                              }}
+                            >
+                              <Check
+                                className={cn(
+                                  "mr-2 h-4 w-4",
+                                  formData.musteri_id === m.id
+                                    ? "opacity-100"
+                                    : "opacity-0"
+                                )}
+                              />
+                              {m.ad}
+                            </CommandItem>
+                          ))}
+                        </CommandGroup>
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
+              </div>
+
+              <div className="p-3 my-4 rounded-md border bg-muted/50 space-y-3">
+                <h3 className="font-semibold text-md">{editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Siparişe Ürün Ekle'}</h3>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
+                  <div className="space-y-1">
+                    <label className='text-xs'>Tip</label>
+                    <Select value={newUrun.urun_tipi} onValueChange={(v) => setNewUrun({ ...newUrun, urun_tipi: v as any })}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="boru">Boru</SelectItem>
+                        <SelectItem value="cubuk">Çubuk</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className='text-xs'>Adet</label>
+                    <Input type="number" value={newUrun.adet} onChange={(e) => setNewUrun({ ...newUrun, adet: parseInt(e.target.value) || 1 })} min="1" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className='text-xs'>Çap</label>
+                    <Input value={newUrun.urun_detay.cap} onChange={(e) => setNewUrun({ ...newUrun, urun_detay: { ...newUrun.urun_detay, cap: e.target.value } })} />
+                  </div>
+                  {newUrun.urun_tipi === 'boru' && (
+                    <div className="space-y-1">
+                      <label className='text-xs'>Kalınlık</label>
+                      <Input value={newUrun.urun_detay.kalinlik} onChange={(e) => setNewUrun({ ...newUrun, urun_detay: { ...newUrun.urun_detay, kalinlik: e.target.value } })} />
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    <label className='text-xs'>Renk</label>
+                    <Input value={newUrun.urun_detay.renk} onChange={(e) => setNewUrun({ ...newUrun, urun_detay: { ...newUrun.urun_detay, renk: e.target.value } })} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className='text-xs'>Boy</label>
+                    <Input value={newUrun.urun_detay.uzunluk} onChange={(e) => setNewUrun({ ...newUrun, urun_detay: { ...newUrun.urun_detay, uzunluk: e.target.value } })} />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  {editingUrunIndex !== null && <Button variant="secondary" onClick={() => { setEditingUrunIndex(null); setNewUrun(initialUrunState) }}>Vazgeç</Button>}
+                  <Button onClick={handleUrunSubmit} className="w-full md:w-auto">
+                    <Plus size={16} className="mr-2" />
+                    {editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Ürünü Ekle'}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t pt-4">
+                <h3 className="font-semibold">Eklenen Ürünler</h3>
+                <ul className="space-y-2">
+                  {formData.urunler.length === 0 ? (
+                    <li className="text-center text-muted-foreground py-4">Henüz ürün eklenmedi.</li>
+                  ) : formData.urunler.map((urun, index) => (
+                    <li key={index} className="flex justify-between items-center bg-background p-2 rounded-md border">
+                      <span>{formatUrunDetay(urun)}</span>
+                      <div className="flex gap-2">
+                        <Button variant="ghost" size="icon" onClick={() => handleEditUrun(index)}><Edit2 className="h-4 w-4" /></Button>
+                        <Button variant="ghost" size="icon" onClick={() => handleRemoveUrun(index)}><X className="h-4 w-4 text-red-500" /></Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 border-t pt-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Teslim Tarihi</label>
+                  <Input type="date" value={formData.teslim_tarihi} onChange={(e) => setFormData({ ...formData, teslim_tarihi: e.target.value })} />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Notlar</label>
+                <Textarea value={formData.notlar} onChange={(e) => setFormData({ ...formData, notlar: e.target.value })} placeholder="Sipariş ile ilgili notlar..." />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="secondary" onClick={resetForm}>İptal</Button>
+              <Button onClick={handleSubmit}>{editingId ? 'Siparişi Güncelle' : 'Sipariş Oluştur'}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Tabs defaultValue="beklemede" className="w-full">
+          <div className="flex flex-col sm:flex-row justify-between items-start gap-4 mb-4">
+            <TabsList>
+              <TabsTrigger value="beklemede">Beklemede ({bekleyenSiparisler.length})</TabsTrigger>
+              <TabsTrigger value="hazirlananlar">Hazırlananlar ({hazırlananSiparisler.length})</TabsTrigger>
+            </TabsList>
+            <div className="relative w-full sm:max-w-xs">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Müşteri adıyla ara..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-8"
+              />
+            </div>
+          </div>
+          <TabsContent value="beklemede" className="pt-4 grid gap-4">
+            {bekleyenSiparisler.map(renderSiparisKarti)}
+            {bekleyenSiparisler.length === 0 && <p className="text-center text-muted-foreground py-8">Beklemede sipariş yok.</p>}
+          </TabsContent>
+          <TabsContent value="hazirlananlar" className="pt-4 grid gap-4">
+            {hazırlananSiparisler.map(renderSiparisKarti)}
+            {hazırlananSiparisler.length === 0 && <p className="text-center text-muted-foreground py-8">Hazırlanan sipariş yok.</p>}
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Teslim Edilen Siparişler</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto rounded-lg border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Firma İsmi</TableHead>
+                  <TableHead>Sipariş Kodu</TableHead>
+                  <TableHead>Teslim Tarihi</TableHead>
+                  <TableHead className="text-right">İşlemler</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {tamamlananSiparisler.length > 0 ? (
+                  tamamlananSiparisler.map(renderTamamlananSiparisRow)
+                ) : (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-center h-24">
+                      Teslim edilen sipariş bulunmuyor.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
