@@ -64,6 +64,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     renk: '',
     uzunluk: '',
     adet: '',
+    kabarcik: '', // New field
     teslim_tarihi: '',
     notlar: ''
   };
@@ -88,6 +89,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     if (formData.renk) urun_detay.renk = formData.renk;
     if (formData.urun_tipi === 'boru' && formData.kalinlik) urun_detay.kalinlik = formData.kalinlik;
     if (formData.uzunluk) urun_detay.uzunluk = formData.uzunluk;
+    if (formData.kabarcik) urun_detay.kabarcik = formData.kabarcik; // Save new field
 
     const adet = parseInt(formData.adet);
 
@@ -131,6 +133,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
       kalinlik: talep.urun_detay.kalinlik || '',
       renk: talep.urun_detay.renk || '',
       uzunluk: talep.urun_detay.uzunluk || '',
+      kabarcik: talep.urun_detay.kabarcik || '', // Load new field
       adet: talep.adet.toString(),
       teslim_tarihi: talep.teslim_tarihi ? new Date(talep.teslim_tarihi).toISOString().split('T')[0] : '',
       notlar: talep.notlar || ''
@@ -157,6 +160,8 @@ export function IcTalepler({ onMessage, permissions }: Props) {
           const queryConstraints: QueryConstraint[] = [];
           if (talep.urun_detay.cap) queryConstraints.push(where('cap', '==', talep.urun_detay.cap));
           if (talep.urun_detay.renk) queryConstraints.push(where('color', '==', talep.urun_detay.renk));
+          if (talep.urun_tipi === 'fcubuk' && talep.urun_detay.kabarcik) queryConstraints.push(where('bubble', '==', talep.urun_detay.kabarcik)); // Add bubble check for rods if needed, though strictly 'cubuk' might not standardly use it in stock query unless defined. kept as is for now or added if strict stock match needed. For now sticking to existing strict logic plus potential bubble.
+
           if (talep.urun_tipi === 'boru' && talep.urun_detay.kalinlik) {
             queryConstraints.push(where('thickness', '==', talep.urun_detay.kalinlik));
           }
@@ -241,6 +246,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     if (tip === 'boru' && detay.kalinlik) parts.push(`Kalınlık: ${detay.kalinlik}`);
     if (detay.renk) parts.push(detay.renk);
     if (detay.uzunluk) parts.push(`Boy: ${detay.uzunluk}mm`);
+    if (detay.kabarcik && detay.kabarcik !== 'yok') parts.push(`Kabarcıklı`); // Show bubble if exists
     return parts.join(' | ') || '-';
   };
 
@@ -318,59 +324,80 @@ export function IcTalepler({ onMessage, permissions }: Props) {
       </div>
 
       <Dialog open={showForm} onOpenChange={setShowForm}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-md"> {/* Reduced width for vertical form */}
           <DialogHeader>
             <DialogTitle>{editingId ? 'Talep Düzenle' : 'Yeni İç Talep Oluştur'}</DialogTitle>
           </DialogHeader>
           <div className="py-4 space-y-4 max-h-[70vh] overflow-y-auto pr-2">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Ürün Tipi *</label>
-                <Select value={formData.urun_tipi} onValueChange={(v) => setFormData({ ...formData, urun_tipi: v as any })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="boru">Boru</SelectItem>
-                    <SelectItem value="cubuk">Çubuk</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Adet *</label>
-                <Input type="number" value={formData.adet} onChange={(e) => setFormData({ ...formData, adet: e.target.value })} min="1" />
-              </div>
+
+            {/* 1. Urun Tipi */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Ürün Tipi *</label>
+              <Select value={formData.urun_tipi} onValueChange={(v) => setFormData({ ...formData, urun_tipi: v as any })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="boru">Boru</SelectItem>
+                  <SelectItem value="cubuk">Çubuk</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Çap / Ebat</label>
-                <Input value={formData.cap} onChange={(e) => setFormData({ ...formData, cap: e.target.value })} placeholder={formData.urun_tipi === 'boru' ? 'Örn: 50' : 'Örn: 10'} />
-              </div>
-              {formData.urun_tipi === 'boru' && (
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Kalınlık (mm)</label>
-                  <Input value={formData.kalinlik} onChange={(e) => setFormData({ ...formData, kalinlik: e.target.value })} placeholder="Örn: 3" />
-                </div>
-              )}
+
+            {/* 2. Adet */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Adet *</label>
+              <Input type="number" value={formData.adet} onChange={(e) => setFormData({ ...formData, adet: e.target.value })} min="1" />
             </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Renk</label>
-                <Input value={formData.renk} onChange={(e) => setFormData({ ...formData, renk: e.target.value })} placeholder="Örn: Şeffaf, Siyah" />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Boy (mm)</label>
-                <Input value={formData.uzunluk} onChange={(e) => setFormData({ ...formData, uzunluk: e.target.value })} placeholder={'Örn: 2000'} />
-              </div>
+
+            {/* 3. Cap / Ebat */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Çap / Ebat</label>
+              <Input value={formData.cap} onChange={(e) => setFormData({ ...formData, cap: e.target.value })} placeholder={formData.urun_tipi === 'boru' ? 'Örn: 50' : 'Örn: 10'} />
             </div>
-            <div className="grid grid-cols-2 gap-4">
+
+            {/* Kalinlik (Conditional) - Kept near Cap for context, but vertically stacked */}
+            {formData.urun_tipi === 'boru' && (
               <div className="space-y-2">
-                <label className="text-sm font-medium">İstenen Teslim Tarihi</label>
-                <Input type="date" value={formData.teslim_tarihi} onChange={(e) => setFormData({ ...formData, teslim_tarihi: e.target.value })} />
+                <label className="text-sm font-medium">Kalınlık (mm)</label>
+                <Input value={formData.kalinlik} onChange={(e) => setFormData({ ...formData, kalinlik: e.target.value })} placeholder="Örn: 3" />
               </div>
+            )}
+
+            {/* 4. Boy */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Boy (mm)</label>
+              <Input value={formData.uzunluk} onChange={(e) => setFormData({ ...formData, uzunluk: e.target.value })} placeholder={'Örn: 2000'} />
             </div>
+
+            {/* 5. Renk */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Renk</label>
+              <Input value={formData.renk} onChange={(e) => setFormData({ ...formData, renk: e.target.value })} placeholder="Örn: Şeffaf, Siyah" />
+            </div>
+
+            {/* 6. Kabarcik (New Field) */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Kabarcık</label>
+              <Select value={formData.kabarcik} onValueChange={(v) => setFormData({ ...formData, kabarcik: v })}>
+                <SelectTrigger><SelectValue placeholder="Seçiniz" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="yok">Yok (Düz)</SelectItem>
+                  <SelectItem value="var">Var (Kabarcıklı)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* 7. Teslim Tarihi */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">İstenen Teslim Tarihi</label>
+              <Input type="date" value={formData.teslim_tarihi} onChange={(e) => setFormData({ ...formData, teslim_tarihi: e.target.value })} />
+            </div>
+
+            {/* 8. Notlar */}
             <div className="space-y-2">
               <label className="text-sm font-medium">Notlar</label>
               <Textarea value={formData.notlar} onChange={(e) => setFormData({ ...formData, notlar: e.target.value })} placeholder="Talep ile ilgili notlar..." />
             </div>
+
           </div>
           <DialogFooter>
             <Button variant="secondary" onClick={resetForm}>İptal</Button>

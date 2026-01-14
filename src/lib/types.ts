@@ -63,6 +63,7 @@ export interface Siparis {
   updated_by?: string;
   olusturan_kullanici?: string;
   proforma_no?: string;
+  isIcTalep?: boolean; // UI flag for Internal Requests
 }
 
 export interface IcTalep {
