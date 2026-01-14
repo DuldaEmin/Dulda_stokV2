@@ -54,7 +54,7 @@ export interface Siparis {
   musteri_adi: string; // Denormalized for display purposes
   musteri_kodu?: string; // Denormalized customer code for privacy
   urunler: SiparisUrun[]; // Changed from single product to an array
-  durum: 'beklemede' | 'hazirlaniyor' | 'tamamlandi' | 'iptal';
+  durum: 'beklemede' | 'hazirlaniyor' | 'sevkiyata_hazir' | 'tamamlandi' | 'iptal';
   siparis_tarihi: string;
   teslim_tarihi?: string;
   teslim_edilen_tarih?: string;
@@ -73,10 +73,11 @@ export interface IcTalep {
   urun_tipi: 'boru' | 'cubuk';
   urun_detay: UrunDetay;
   adet: number;
-  durum: 'beklemede' | 'hazirlaniyor' | 'tamamlandi' | 'iptal';
+  durum: 'beklemede' | 'hazirlaniyor' | 'sevkiyata_hazir' | 'tamamlandi' | 'iptal';
   talep_tarihi: string;
   teslim_tarihi?: string;
   notlar?: string;
+  talep_no?: string; // e.g. DLDİ-001
 }
 
 export interface FiyatListesiUrunu {

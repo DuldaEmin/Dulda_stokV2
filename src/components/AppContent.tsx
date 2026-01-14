@@ -140,11 +140,11 @@ export default function AppContent() {
                   </DropdownMenu>
                 )}
 
-                {permissions?.siparisler?.view && <Button onClick={() => handlePanelChange('siparisler')} variant={activePanel === 'siparisler' ? 'default' : 'secondary'}><ShoppingCart size={18} />Siparişler</Button>}
+                {permissions?.siparisler?.view && <Button onClick={() => handlePanelChange('siparisler')} variant={activePanel === 'siparisler' ? 'default' : 'secondary'}><ShoppingCart size={18} />Üretim</Button>}
 
                 {permissions?.icTalepler?.view && <Button onClick={() => handlePanelChange('icTalepler')} variant={activePanel === 'icTalepler' ? 'default' : 'secondary'}><Factory size={18} />İç Talepler</Button>}
 
-                {permissions?.proforma?.view && <Button onClick={() => handlePanelChange('proforma')} variant={activePanel === 'proforma' ? 'default' : 'secondary'}><FileText size={18} />Proforma Teklif</Button>}
+                {permissions?.proforma?.view && <Button onClick={() => handlePanelChange('proforma')} variant={activePanel === 'proforma' ? 'default' : 'secondary'}><FileText size={18} />Satış Ekranı</Button>}
 
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

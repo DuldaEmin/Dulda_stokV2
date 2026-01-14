@@ -31,12 +31,12 @@ interface Props {
 const permissionLabels: { [K in keyof UserPermissions]: string } = {
   boruStok: "Boru Stok",
   cubukStok: "Çubuk Stok",
-  siparisler: "Siparişler",
+  siparisler: "Üretim",
   icTalepler: "İç Talepler",
   musteriler: "Müşteriler",
   satisRaporu: "Satış Raporu",
   yonetimPaneli: "Yönetim Paneli",
-  proforma: "Proforma",
+  proforma: "Satış Ekranı",
   fiyatListesi: "Fiyat Listesi",
 };
 

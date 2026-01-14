@@ -2,13 +2,13 @@
 import React, { useState, useMemo, useEffect, useCallback, Component, ErrorInfo } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFirestore, useCollection, useDoc, useMemoFirebase } from '@/firebase';
-import { collection, doc, query, runTransaction, setDoc } from 'firebase/firestore';
+import { collection, doc, query, runTransaction, setDoc, where } from 'firebase/firestore';
 import { addDocumentNonBlocking, updateDocumentNonBlocking, deleteDocumentNonBlocking } from '@/firebase/non-blocking-updates';
-import type { Proforma as ProformaType, ProformaUrun, Musteri, ProformaAyar, BankaHesabi, FiyatListesiUrunu } from '@/lib/types';
+import type { Proforma as ProformaType, ProformaUrun, Musteri, ProformaAyar, BankaHesabi, FiyatListesiUrunu, Siparis } from '@/lib/types';
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
-  Plus, X, Edit, Trash2, Check, FileText, FileDown, CheckCircle, User,
-  Circle, DollarSign, ChevronDown, Save, Search, Eye, Percent, Settings, Upload, PlusCircle, CalendarClock
+  Circle, DollarSign, ChevronDown, Save, Search, Eye, Percent, Settings, Upload, PlusCircle, CalendarClock, Truck, Archive, ChevronLeft,
+  FileText, Plus, Trash2, Edit, Check, CheckCircle, User, FileDown
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -269,12 +269,25 @@ function ProformaContent({ onMessage, permissions }: Props) {
   const fiyatListesiRef = useMemoFirebase(() => firestore ? collection(firestore, 'fiyatListesi') : null, [firestore]);
   const { data: fiyatListesi, isLoading: loadingFiyatListesi } = useCollection<FiyatListesiUrunu>(fiyatListesiRef);
 
+  const sevkiyatRef = useMemoFirebase(() => firestore ? query(collection(firestore, 'siparisler'), where('durum', 'in', ['beklemede', 'hazirlaniyor', 'sevkiyata_hazir'])) : null, [firestore]);
+  const { data: sevkiyatSiparisleri, isLoading: loadingSevkiyat } = useCollection<Siparis>(sevkiyatRef);
+
+  const archiveRef = useMemoFirebase(() => firestore ? query(collection(firestore, 'siparisler'), where('durum', 'in', ['tamamlandi', 'iptal'])) : null, [firestore]);
+  const { data: archiveOrders, isLoading: loadingArchive } = useCollection<Siparis>(archiveRef);
+
+
   const settingsRef = useMemoFirebase(() => firestore ? doc(firestore, 'proformaAyarlari', 'default') : null, [firestore]);
   const { data: proformaSettings } = useDoc<ProformaAyar>(settingsRef);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [showArchive, setShowArchive] = useState(false);
+  const [archiveSearchTerm, setArchiveSearchTerm] = useState('');
+  const [archiveStartDate, setArchiveStartDate] = useState('');
+  const [archiveEndDate, setArchiveEndDate] = useState('');
+  const [archiveCustomerFilter, setArchiveCustomerFilter] = useState('');
+  const [selectedArchiveOrder, setSelectedArchiveOrder] = useState<Siparis | null>(null);
 
   const initialFormState: Omit<ProformaType, 'id' | 'proformaNo' | 'proformaTarihi' | 'olusturanKullanici'> & { musteriId: string } = {
     musteriId: '',
@@ -502,6 +515,17 @@ function ProformaContent({ onMessage, permissions }: Props) {
     await exportProformaToPdf(proforma, musteri, proformaSettings, onMessage);
   };
 
+  const handleSevkEt = async (siparis: Siparis) => {
+    if (!firestore) return;
+    const docRef = doc(firestore, 'siparisler', siparis.id);
+    updateDocumentNonBlocking(docRef, {
+      durum: 'tamamlandi',
+      teslim_edilen_tarih: new Date().toISOString()
+    });
+    onMessage('Sipariş sevk edildi ve tamamlandı.');
+  };
+
+
   const formatUrunDetay = (urun: ProformaUrun) => {
     const { urun_tipi, urun_detay } = urun;
     const parts: string[] = [];
@@ -654,261 +678,549 @@ function ProformaContent({ onMessage, permissions }: Props) {
   );
 
 
+  /* ----------------------------------------------------------------------------------
+   *  ARCHIVE FILTERING LOGIC (ADDED FOR FULL PAGE VIEW)
+   * ---------------------------------------------------------------------------------- */
+  const archiveFilteredOrders = useMemo(() => {
+    if (!archiveOrders) return [];
+    return archiveOrders.filter(s => {
+      // Only external orders (sales)
+      if (s.isIcTalep) return false;
+
+      // Search Term (General)
+      if (archiveSearchTerm) {
+        const term = archiveSearchTerm.toLowerCase();
+        if (!s.musteri_adi?.toLowerCase().includes(term) &&
+          !s.musteri_kodu?.toLowerCase().includes(term) &&
+          !s.proforma_no?.toLowerCase().includes(term)) {
+          return false;
+        }
+      }
+
+      // Date Range
+      if (archiveStartDate) {
+        if (!s.siparis_tarihi) return false;
+        const start = new Date(archiveStartDate);
+        start.setHours(0, 0, 0, 0);
+        if (new Date(s.siparis_tarihi) < start) return false;
+      }
+      if (archiveEndDate) {
+        if (!s.siparis_tarihi) return false;
+        const end = new Date(archiveEndDate);
+        end.setHours(23, 59, 59, 999);
+        if (new Date(s.siparis_tarihi) > end) return false;
+      }
+
+      // Specific Customer Filter
+      if (archiveCustomerFilter) {
+        const filter = archiveCustomerFilter.toLowerCase();
+        if (!s.musteri_adi?.toLowerCase().includes(filter) &&
+          !s.musteri_kodu?.toLowerCase().includes(filter)) {
+          return false;
+        }
+      }
+
+      return true;
+    }).sort((a, b) => {
+      const dateA = a.siparis_tarihi ? new Date(a.siparis_tarihi).getTime() : 0;
+      const dateB = b.siparis_tarihi ? new Date(b.siparis_tarihi).getTime() : 0;
+      return dateB - dateA;
+    });
+  }, [archiveOrders, archiveSearchTerm, archiveStartDate, archiveEndDate, archiveCustomerFilter]);
+
+  if (loadingProformalar || loadingMusteriler || loadingFiyatListesi) {
+    return <div className="text-center py-8 text-muted-foreground">Yükleniyor...</div>;
+  }
+
   return (
     <div className="space-y-8">
-      <div>
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
-          <h2 className="text-2xl font-bold flex items-center gap-2"><FileText /> Proforma Teklif Yönetimi</h2>
-          <div className="flex gap-2 w-full sm:w-auto">
-            <div className="relative flex-grow">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Müşteri adıyla ara..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 w-full"
-              />
-            </div>
-            {permissions.add && <Button onClick={() => handleOpenForm(null)} className="shrink-0"><Plus size={20} /> Yeni</Button>}
-            {permissions.edit && <ProformaSettings onMessage={onMessage} />}
+      {showArchive ? (
+        <div className="space-y-6 animate-in slide-in-from-right-10 duration-300">
+          <div className="flex items-center gap-4 mb-6">
+            <Button variant="ghost" onClick={() => setShowArchive(false)} className="gap-2 hover:bg-slate-100 dark:hover:bg-slate-800">
+              <ChevronLeft size={20} /> Geri Dön (Aktif Satışlar)
+            </Button>
+            <h2 className="text-2xl font-bold flex items-center gap-2"><Archive /> Satış Arşivi</h2>
           </div>
-        </div>
 
-        {loadingProformalar ? <p>Yükleniyor...</p> : (
-          <>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {teklifler.sort((a, b) => new Date(b.proformaTarihi).getTime() - new Date(a.proformaTarihi).getTime()).map(renderProformaCard)}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 bg-muted/30 rounded-lg border">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Başlangıç Tarihi</label>
+              <Input type="date" value={archiveStartDate} onChange={(e) => setArchiveStartDate(e.target.value)} />
             </div>
-            {teklifler.length === 0 && <p className="col-span-full text-center text-muted-foreground py-8">Aktif teklif bulunamadı.</p>}
-          </>
-        )}
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Onaylanan Proformalar</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto rounded-lg border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Proforma No</TableHead>
-                  <TableHead>Firma Adı</TableHead>
-                  <TableHead>Tarih</TableHead>
-                  <TableHead className="text-right">Tutar</TableHead>
-                  <TableHead className="text-right">İşlemler</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {onaylananlar.length > 0 ? (
-                  onaylananlar.sort((a, b) => new Date(b.proformaTarihi).getTime() - new Date(a.proformaTarihi).getTime()).map(renderOnaylananRow)
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={5} className="text-center h-24">
-                      Onaylanan proforma bulunmuyor.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Bitiş Tarihi</label>
+              <Input type="date" value={archiveEndDate} onChange={(e) => setArchiveEndDate(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Müşteri / Firma</label>
+              <Input placeholder="Firma adı ile ara..." value={archiveCustomerFilter} onChange={(e) => setArchiveCustomerFilter(e.target.value)} />
+            </div>
           </div>
-        </CardContent>
-      </Card>
 
-
-      <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
-        <DialogContent className="max-w-4xl">
-          <DialogHeader>
-            <DialogTitle>{editingId ? 'Proforma Düzenle' : 'Yeni Proforma Oluştur'}</DialogTitle>
-          </DialogHeader>
-          <div className="max-h-[80vh] overflow-y-auto p-1">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
-              <div className='md:col-span-1'>
-                <label className="text-sm font-medium">Müşteri *</label>
-                <Popover open={musteriPopoverOpen} onOpenChange={setMusteriPopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <Button variant="outline" role="combobox" className={cn("w-full justify-between", !formData.musteriId && "text-muted-foreground")}>
-                      <span className="truncate">
-                        {formData.musteriId ? musteriler?.find(m => m.id === formData.musteriId)?.ad : "Müşteri Seçiniz"}
-                      </span>
-                      <User className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
-                    <Command>
-                      <CommandInput placeholder="Müşteri ara..." />
-                      <CommandList><CommandEmpty>Müşteri bulunamadı.</CommandEmpty>
-                        <CommandGroup>
-                          {musteriler?.map(m => (
-                            <CommandItem key={m.id} value={m.ad} onSelect={() => handleMusteriSelect(m.id)}>
-                              <Check className={cn("mr-2 h-4 w-4", formData.musteriId === m.id ? "opacity-100" : "opacity-0")} />
-                              {m.ad}
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
-              </div>
-              <div className='md:col-span-1'>
-                <label className="text-sm font-medium">Dolar Kuru ($) *</label>
-                <Input type="number" value={formData.dolarKuru || ''} onChange={(e) => setFormData({ ...formData, dolarKuru: parseFloat(e.target.value) || 0 })} />
-              </div>
-              <div className='md:col-span-1'>
-                <label className="text-sm font-medium">İskonto Oranı</label>
-                <div className="relative">
-                  <Percent className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                  <Input type="number" value={formData.iskontoOrani || ''} onChange={(e) => setFormData({ ...formData, iskontoOrani: parseFloat(e.target.value) || 0 })} className="pl-7" />
-                </div>
-              </div>
-              <div className='md:col-span-1'>
-                <label className="text-sm font-medium">KDV Oranı (%)</label>
-                <div className="relative">
-                  <Input type="number" value={formData.kdvOrani} onChange={(e) => setFormData({ ...formData, kdvOrani: parseFloat(e.target.value) || 0 })} />
-                </div>
-              </div>
-              <div className='md:col-span-1'>
-                <label className="text-sm font-medium">Teslim Tarihi</label>
-                <div className="relative">
-                  <Input type="date" value={formData.teslimTarihi || ''} onChange={(e) => setFormData({ ...formData, teslimTarihi: e.target.value })} />
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 my-4 rounded-md border bg-muted/50">
-              <h3 className="font-semibold text-md mb-4">{editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Yeni Ürün Ekle'}</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-                <div className="sm:col-span-1">
-                  <label className='text-xs'>Ürün Tipi</label>
-                  <Select value={urunTipiFilter} onValueChange={(v) => setUrunTipiFilter(v as any)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">Tümü</SelectItem>
-                      <SelectItem value="boru">Boru</SelectItem>
-                      <SelectItem value="cubuk">Çubuk</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="sm:col-span-1">
-                  <label className='text-xs'>Çap ile Ara</label>
-                  <Input placeholder="Çap..." value={capFilter} onChange={(e) => setCapFilter(e.target.value)} />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className='text-xs'>Ürün Seçimi *</label>
-                  <Popover open={urunPopoverOpen} onOpenChange={setUrunPopoverOpen}>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" role="combobox" className={cn("w-full justify-between", !newUrun.urun_id && "text-muted-foreground")}>
-                        {newUrun.urun_id ? formatUrunDetayFiyatListesi(fiyatListesi?.find(f => f.id === newUrun.urun_id)!) : "Ürün Seçiniz"}
-                        <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
-                      <Command>
-                        <CommandInput placeholder="Ürün ara..." />
-                        <CommandList><CommandEmpty>Ürün bulunamadı.</CommandEmpty>
-                          <CommandGroup>
-                            {filteredFiyatListesi.map(f => (
-                              <CommandItem key={f.id} value={formatUrunDetayFiyatListesi(f)} onSelect={() => { setNewUrun({ ...newUrun, urun_id: f.id }); setUrunPopoverOpen(false); }}>
-                                <Check className={cn("mr-2 h-4 w-4", newUrun.urun_id === f.id ? "opacity-100" : "opacity-0")} />
-                                {formatUrunDetayFiyatListesi(f)} - ${f.birimFiyat.toFixed(2)}
-                              </CommandItem>
-                            ))}
-                          </CommandGroup>
-                        </CommandList>
-                      </Command>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end mt-3">
-                <div className="sm:col-span-1">
-                  <label className='text-xs'>Adet</label>
-                  <Input type="number" placeholder="Adet" value={newUrun.adet || ''} onChange={(e) => setNewUrun({ ...newUrun, adet: parseInt(e.target.value) || 0 })} />
-                </div>
-                <div className="sm:col-span-3">
-                  <Button onClick={handleUrunSubmit} className="w-full mt-4">
-                    <Plus size={16} className="mr-2" />
-                    {editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Ürünü Ekle'}
-                  </Button>
-                </div>
-                {editingUrunIndex !== null &&
-                  <div className="sm:col-span-4">
-                    <Button variant="secondary" onClick={() => { setEditingUrunIndex(null); setNewUrun(initialNewUrunState) }}>Düzenlemeden Vazgeç</Button>
-                  </div>
-                }
-              </div>
-            </div>
-
-            <div className="space-y-2 border-t pt-4">
-              <h3 className="font-semibold">Eklenen Ürünler</h3>
-              <div className="border rounded-md overflow-hidden">
+          <Card>
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Açıklama</TableHead>
-                      <TableHead>Adet</TableHead>
-                      <TableHead>Birim Fiyat</TableHead>
-                      <TableHead>Toplam</TableHead>
-                      <TableHead className="w-[100px] text-right">İşlem</TableHead>
+                      <TableHead>Firma Adı</TableHead>
+                      <TableHead>Proforma No</TableHead>
+                      <TableHead>Sipariş Tarihi</TableHead>
+                      <TableHead>Ürün Sayısı</TableHead>
+                      <TableHead>Durum</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {formData.urunler.length === 0 ? (
+                    {archiveFilteredOrders.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={5} className="text-center text-muted-foreground h-24">Henüz ürün eklenmedi.</TableCell>
-                      </TableRow>
-                    ) : formData.urunler.map((urun, index) => (
-                      <TableRow key={urun.id + index}>
-                        <TableCell>{formatUrunDetay(urun)}</TableCell>
-                        <TableCell>{urun.adet} {urun.birim}</TableCell>
-                        <TableCell>${formatNumber(Number(urun.birimFiyat) || 0)}</TableCell>
-                        <TableCell className="font-semibold">${formatNumber(Number(urun.toplamFiyat) || 0)}</TableCell>
-                        <TableCell className="text-right">
-                          <Button variant="ghost" size="icon" onClick={() => handleEditUrun(index)}><Edit className="h-4 w-4" /></Button>
-                          <Button variant="ghost" size="icon" onClick={() => handleRemoveUrun(index)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                        <TableCell colSpan={6} className="text-center h-24 text-muted-foreground">
+                          Arşivde kayıt bulunamadı.
                         </TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      archiveFilteredOrders.map(siparis => (
+                        <TableRow key={siparis.id}>
+                          <TableCell className="font-medium">
+                            <div>{siparis.musteri_adi}</div>
+                            {siparis.musteri_kodu && <div className="text-xs text-muted-foreground">{siparis.musteri_kodu}</div>}
+                          </TableCell>
+                          <TableCell>{siparis.proforma_no || '-'}</TableCell>
+                          <TableCell>{new Date(siparis.siparis_tarihi).toLocaleDateString()}</TableCell>
+                          <TableCell>{siparis.urunler.length} Kalem</TableCell>
+                          <TableCell>
+                            {siparis.durum === 'iptal'
+                              ? <span className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded dark:bg-red-900/30 dark:text-red-300">İptal</span>
+                              : <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded dark:bg-green-900/30 dark:text-green-300">Sevk Edildi</span>}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-1">
+                              <Button variant="outline" size="sm" onClick={() => setSelectedArchiveOrder(siparis)}>
+                                <Eye size={16} className="mr-2" /> İncele
+                              </Button>
+                              {permissions.delete && currentUser?.username === 'admin' && (
+                                <AlertDialog>
+                                  <AlertDialogTrigger asChild>
+                                    <Button variant="ghost" size="icon" className="text-red-500 hover:text-red-700 hover:bg-red-50">
+                                      <Trash2 size={16} />
+                                    </Button>
+                                  </AlertDialogTrigger>
+                                  <AlertDialogContent>
+                                    <AlertDialogHeader>
+                                      <AlertDialogTitle>Arşivden Sil?</AlertDialogTitle>
+                                      <AlertDialogDescription>Bu işlem geri alınamaz. Kayıt kalıcı olarak silinecektir.</AlertDialogDescription>
+                                    </AlertDialogHeader>
+                                    <AlertDialogFooter>
+                                      <AlertDialogCancel>İptal</AlertDialogCancel>
+                                      <AlertDialogAction onClick={() => handleDelete(siparis.id)} className="bg-red-600 hover:bg-red-700">Sil</AlertDialogAction>
+                                    </AlertDialogFooter>
+                                  </AlertDialogContent>
+                                </AlertDialog>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </div>
-            </div>
+            </CardContent>
+          </Card>
 
-            <div className="flex justify-end mt-4 border-t pt-4">
-              <div className="w-full max-w-sm space-y-2">
-                <div className="flex justify-between"><span>Ara Toplam:</span><span>${formatNumber(formData.araToplam)}</span></div>
-                <div className="flex justify-between text-red-600"><span>İndirim (%{formData.iskontoOrani}):</span><span>-${formatNumber(formData.indirimTutari)}</span></div>
-                <div className="flex justify-between font-bold border-t pt-2"><span>KDV Öncesi Tutar:</span><span>${formatNumber(formData.araToplam - formData.indirimTutari)}</span></div>
-                <div className="flex justify-between"><span>KDV (%{formData.kdvOrani}):</span><span>${formatNumber(formData.kdvTutari)}</span></div>
-                <div className="flex justify-between font-bold text-lg border-t pt-2"><span>Genel Toplam:</span><span>${formatNumber(formData.genelToplam)}</span></div>
-                <div className="flex justify-between font-bold"><span>Genel Toplam (TL):</span><span>{formatNumber(formData.genelToplamTL)} TL</span></div>
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 border-t pt-4">
-              <div>
-                <label className="text-sm font-medium">Ödeme Şekli</label>
-                <Input value={formData.odemeSekli} onChange={e => setFormData({ ...formData, odemeSekli: e.target.value })} />
-              </div>
-              <div>
-                <label className="text-sm font-medium">Teslim Koşulları</label>
-                <Input value={formData.teslimKosullari} onChange={e => setFormData({ ...formData, teslimKosullari: e.target.value })} />
-              </div>
-              <div className="col-span-2">
-                <label className="text-sm font-medium">Proformaya Özel Notlar</label>
-                <Textarea value={formData.notlar ?? ''} onChange={e => setFormData({ ...formData, notlar: e.target.value })} placeholder="Bu proformaya özel notlar..." />
-              </div>
-            </div>
+          <Dialog open={!!selectedArchiveOrder} onOpenChange={(open) => !open && setSelectedArchiveOrder(null)}>
+            <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle>Sipariş Detayı: {selectedArchiveOrder?.proforma_no || '-'}</DialogTitle>
+                <DialogDescription>{selectedArchiveOrder?.musteri_adi}</DialogDescription>
+              </DialogHeader>
+              {selectedArchiveOrder && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-2 gap-4 text-sm">
+                    <div>
+                      <span className="font-semibold">Müşteri Kodu:</span> {selectedArchiveOrder.musteri_kodu || '-'}
+                    </div>
+                    <div>
+                      <span className="font-semibold">Sipariş Tarihi:</span> {new Date(selectedArchiveOrder.siparis_tarihi).toLocaleDateString()}
+                    </div>
+                    <div>
+                      <span className="font-semibold">Durum:</span> {selectedArchiveOrder.durum}
+                    </div>
+                    {selectedArchiveOrder.teslim_edilen_tarih && (
+                      <div>
+                        <span className="font-semibold">Teslim Tarihi:</span> {new Date(selectedArchiveOrder.teslim_edilen_tarih).toLocaleDateString()}
+                      </div>
+                    )}
+                  </div>
 
+                  <div>
+                    <h4 className="font-semibold mb-2">Ürünler</h4>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Ürün</TableHead>
+                          <TableHead>Detay</TableHead>
+                          <TableHead>Adet</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {selectedArchiveOrder.urunler.map((urun, idx) => (
+                          <TableRow key={idx}>
+                            <TableCell>{urun.urun_tipi === 'boru' ? 'Boru' : 'Çubuk'}</TableCell>
+                            <TableCell className="text-xs">
+                              {formatUrunDetayFiyatListesi({ urun_tipi: urun.urun_tipi, urun_detay: urun.urun_detay } as any)}
+                            </TableCell>
+                            <TableCell>{urun.adet}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  {selectedArchiveOrder.notlar && (
+                    <div className="bg-muted p-3 rounded text-sm">
+                      <span className="font-semibold">Notlar:</span> {selectedArchiveOrder.notlar}
+                    </div>
+                  )}
+
+                </div>
+              )}
+              <DialogFooter>
+                <Button onClick={() => setSelectedArchiveOrder(null)}>Kapat</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+        </div>
+      ) : (
+        <div>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6">
+            <h2 className="text-2xl font-bold flex items-center gap-2"><FileText /> Proforma Teklif Yönetimi</h2>
+            <div className="flex gap-2 w-full sm:w-auto">
+              <div className="relative flex-grow">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Müşteri adıyla ara..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="pl-8 w-full"
+                />
+              </div>
+              {permissions.add && <Button onClick={() => handleOpenForm(null)} className="shrink-0"><Plus size={20} /> Yeni</Button>}
+              <Button variant="outline" onClick={() => setShowArchive(true)}><Archive className="mr-2 h-4 w-4" /> Arşiv</Button>
+              {permissions.edit && <ProformaSettings onMessage={onMessage} />}
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={handleCloseForm}>İptal</Button>
-            <Button onClick={handleSubmit}><Save className="mr-2 h-4 w-4" />{editingId ? 'Proformayı Güncelle' : 'Proformayı Kaydet'}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
+
+          {loadingProformalar ? <p>Yükleniyor...</p> : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {teklifler.sort((a, b) => new Date(b.proformaTarihi).getTime() - new Date(a.proformaTarihi).getTime()).map(renderProformaCard)}
+              </div>
+              {teklifler.length === 0 && <p className="col-span-full text-center text-muted-foreground py-8">Aktif teklif bulunamadı.</p>}
+            </>
+          )}
+
+
+
+          <div className="mt-8 border-t pt-6">
+            <h3 className="text-xl font-bold mb-4 flex items-center gap-2"><CalendarClock className="text-orange-600" /> Üretim Aşamasındaki Siparişler (Hazırlanıyor)</h3>
+            {loadingSevkiyat ? <p>Yükleniyor...</p> : (
+              <div className="grid gap-4">
+                {sevkiyatSiparisleri?.filter(s => !s.isIcTalep && ['beklemede', 'hazirlaniyor'].includes(s.durum)).length === 0 ? (
+                  <div className="text-center p-8 border-2 border-dashed rounded-lg bg-orange-50/20 text-muted-foreground w-full">
+                    Üretimde bekleyen veya hazırlanan sipariş bulunmuyor.
+                  </div>
+                ) : (
+                  sevkiyatSiparisleri?.filter(s => !s.isIcTalep && ['beklemede', 'hazirlaniyor'].includes(s.durum)).map(siparis => (
+                    <Card key={siparis.id} className="border-l-4 border-l-orange-500 bg-orange-50/10">
+                      <CardContent className="p-4 flex flex-col sm:flex-row justify-between items-center gap-4">
+                        <div className="flex-1">
+                          <div className="flex items-center gap-3 mb-1">
+                            <h4 className="font-bold text-lg">{siparis.musteri_adi}</h4>
+                            <span className={cn(
+                              "text-xs px-2 py-1 rounded-full font-medium flex items-center gap-1",
+                              siparis.durum === 'beklemede' ? "bg-yellow-100 text-yellow-800" : "bg-blue-100 text-blue-800"
+                            )}>
+                              {siparis.durum === 'beklemede' ? <CheckCircle size={12} /> : <Truck size={12} />}
+                              {siparis.durum === 'beklemede' ? 'Beklemede' : 'Hazırlanıyor'}
+                            </span>
+                          </div>
+                          <p className="text-sm text-muted-foreground mb-2">
+                            <strong>Sipariş No:</strong> {siparis.proforma_no || siparis.id.substring(0, 6)}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {siparis.urunler.map((u, idx) => (
+                              <span key={idx} className="bg-background border rounded px-2 py-1 text-xs">
+                                {formatUrunDetayFiyatListesi({ urun_tipi: u.urun_tipi, urun_detay: u.urun_detay } as any)}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="text-right text-sm text-orange-600 font-medium whitespace-nowrap">
+                          <div className="flex items-center gap-1 justify-end">
+                            <CalendarClock size={16} />
+                            <span>Üretim Sürecinde</span>
+                          </div>
+                          <div className="text-xs text-muted-foreground mt-1">
+                            {new Date(siparis.siparis_tarihi).toLocaleDateString()}
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-8">
+            <h3 className="text-xl font-bold mb-4 flex items-center gap-2"><Truck className="text-blue-600" /> Sevkiyat Bekleyen Üretimler</h3>
+            {loadingSevkiyat ? <p>Yükleniyor...</p> : (
+              <div className="grid grid-cols-1 gap-4">
+                {sevkiyatSiparisleri?.filter(s => !s.isIcTalep && s.durum === 'sevkiyata_hazir').length === 0 ? (
+                  <Card className="bg-muted/50 border-dashed">
+                    <CardContent className="flex flex-col items-center justify-center p-6 text-muted-foreground">
+                      <Truck size={48} className="mb-2 opacity-20" />
+                      <p>Sevkiyat bekleyen sipariş bulunmuyor.</p>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  sevkiyatSiparisleri?.filter(s => !s.isIcTalep && s.durum === 'sevkiyata_hazir').map(siparis => (
+                    <Card key={siparis.id} className="border-l-4 border-l-blue-500">
+                      <CardContent className="p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                        <div>
+                          <h4 className="font-bold text-lg">{siparis.musteri_adi}</h4>
+                          <p className="text-sm text-muted-foreground">Proforma No: {siparis.proforma_no || '-'}</p>
+                          <div className="text-sm mt-1">
+                            {siparis.urunler.map((u, i) => (
+                              <span key={i} className="mr-3 bg-blue-50 text-blue-700 px-2 py-0.5 rounded text-xs border border-blue-100">
+                                {u.adet} {u.urun_tipi === 'boru' ? 'Boru' : 'Çubuk'}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4">
+                          <div className="text-right text-sm">
+                            <p className="font-semibold text-green-600">Üretim Tamamlandı</p>
+                            <p className="text-xs text-muted-foreground">{new Date(siparis.siparis_tarihi).toLocaleDateString()} tarihli sipariş</p>
+                          </div>
+                          <Button onClick={() => handleSevkEt(siparis)} className="bg-blue-600 hover:bg-blue-700 text-white">
+                            <CheckCircle size={16} className="mr-2" /> Sevk Et (Tamamla)
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+
+
+
+
+
+
+          <Dialog open={isFormOpen} onOpenChange={setIsFormOpen}>
+            <DialogContent className="max-w-4xl">
+              <DialogHeader>
+                <DialogTitle>{editingId ? 'Proforma Düzenle' : 'Yeni Proforma Oluştur'}</DialogTitle>
+              </DialogHeader>
+              <div className="max-h-[80vh] overflow-y-auto p-1">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+                  <div className='md:col-span-1'>
+                    <label className="text-sm font-medium">Müşteri *</label>
+                    <Popover open={musteriPopoverOpen} onOpenChange={setMusteriPopoverOpen}>
+                      <PopoverTrigger asChild>
+                        <Button variant="outline" role="combobox" className={cn("w-full justify-between", !formData.musteriId && "text-muted-foreground")}>
+                          <span className="truncate">
+                            {formData.musteriId ? musteriler?.find(m => m.id === formData.musteriId)?.ad : "Müşteri Seçiniz"}
+                          </span>
+                          <User className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
+                        <Command>
+                          <CommandInput placeholder="Müşteri ara..." />
+                          <CommandList><CommandEmpty>Müşteri bulunamadı.</CommandEmpty>
+                            <CommandGroup>
+                              {musteriler?.map(m => (
+                                <CommandItem key={m.id} value={m.ad} onSelect={() => handleMusteriSelect(m.id)}>
+                                  <Check className={cn("mr-2 h-4 w-4", formData.musteriId === m.id ? "opacity-100" : "opacity-0")} />
+                                  {m.ad}
+                                </CommandItem>
+                              ))}
+                            </CommandGroup>
+                          </CommandList>
+                        </Command>
+                      </PopoverContent>
+                    </Popover>
+                  </div>
+                  <div className='md:col-span-1'>
+                    <label className="text-sm font-medium">Dolar Kuru ($) *</label>
+                    <Input type="number" value={formData.dolarKuru || ''} onChange={(e) => setFormData({ ...formData, dolarKuru: parseFloat(e.target.value) || 0 })} />
+                  </div>
+                  <div className='md:col-span-1'>
+                    <label className="text-sm font-medium">İskonto Oranı</label>
+                    <div className="relative">
+                      <Percent className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                      <Input type="number" value={formData.iskontoOrani || ''} onChange={(e) => setFormData({ ...formData, iskontoOrani: parseFloat(e.target.value) || 0 })} className="pl-7" />
+                    </div>
+                  </div>
+                  <div className='md:col-span-1'>
+                    <label className="text-sm font-medium">KDV Oranı (%)</label>
+                    <div className="relative">
+                      <Input type="number" value={formData.kdvOrani} onChange={(e) => setFormData({ ...formData, kdvOrani: parseFloat(e.target.value) || 0 })} />
+                    </div>
+                  </div>
+                  <div className='md:col-span-1'>
+                    <label className="text-sm font-medium">Teslim Tarihi</label>
+                    <div className="relative">
+                      <Input type="date" value={formData.teslimTarihi || ''} onChange={(e) => setFormData({ ...formData, teslimTarihi: e.target.value })} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 my-4 rounded-md border bg-muted/50">
+                  <h3 className="font-semibold text-md mb-4">{editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Yeni Ürün Ekle'}</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                    <div className="sm:col-span-1">
+                      <label className='text-xs'>Ürün Tipi</label>
+                      <Select value={urunTipiFilter} onValueChange={(v) => setUrunTipiFilter(v as any)}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">Tümü</SelectItem>
+                          <SelectItem value="boru">Boru</SelectItem>
+                          <SelectItem value="cubuk">Çubuk</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-1">
+                      <label className='text-xs'>Çap ile Ara</label>
+                      <Input placeholder="Çap..." value={capFilter} onChange={(e) => setCapFilter(e.target.value)} />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className='text-xs'>Ürün Seçimi *</label>
+                      <Popover open={urunPopoverOpen} onOpenChange={setUrunPopoverOpen}>
+                        <PopoverTrigger asChild>
+                          <Button variant="outline" role="combobox" className={cn("w-full justify-between", !newUrun.urun_id && "text-muted-foreground")}>
+                            {newUrun.urun_id ? formatUrunDetayFiyatListesi(fiyatListesi?.find(f => f.id === newUrun.urun_id)!) : "Ürün Seçiniz"}
+                            <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
+                          <Command>
+                            <CommandInput placeholder="Ürün ara..." />
+                            <CommandList><CommandEmpty>Ürün bulunamadı.</CommandEmpty>
+                              <CommandGroup>
+                                {filteredFiyatListesi.map(f => (
+                                  <CommandItem key={f.id} value={formatUrunDetayFiyatListesi(f)} onSelect={() => { setNewUrun({ ...newUrun, urun_id: f.id }); setUrunPopoverOpen(false); }}>
+                                    <Check className={cn("mr-2 h-4 w-4", newUrun.urun_id === f.id ? "opacity-100" : "opacity-0")} />
+                                    {formatUrunDetayFiyatListesi(f)} - ${f.birimFiyat.toFixed(2)}
+                                  </CommandItem>
+                                ))}
+                              </CommandGroup>
+                            </CommandList>
+                          </Command>
+                        </PopoverContent>
+                      </Popover>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end mt-3">
+                    <div className="sm:col-span-1">
+                      <label className='text-xs'>Adet</label>
+                      <Input type="number" placeholder="Adet" value={newUrun.adet || ''} onChange={(e) => setNewUrun({ ...newUrun, adet: parseInt(e.target.value) || 0 })} />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Button onClick={handleUrunSubmit} className="w-full mt-4">
+                        <Plus size={16} className="mr-2" />
+                        {editingUrunIndex !== null ? 'Ürünü Güncelle' : 'Ürünü Ekle'}
+                      </Button>
+                    </div>
+                    {editingUrunIndex !== null &&
+                      <div className="sm:col-span-4">
+                        <Button variant="secondary" onClick={() => { setEditingUrunIndex(null); setNewUrun(initialNewUrunState) }}>Düzenlemeden Vazgeç</Button>
+                      </div>
+                    }
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t pt-4">
+                  <h3 className="font-semibold">Eklenen Ürünler</h3>
+                  <div className="border rounded-md overflow-hidden">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Açıklama</TableHead>
+                          <TableHead>Adet</TableHead>
+                          <TableHead>Birim Fiyat</TableHead>
+                          <TableHead>Toplam</TableHead>
+                          <TableHead className="w-[100px] text-right">İşlem</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {formData.urunler.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-center text-muted-foreground h-24">Henüz ürün eklenmedi.</TableCell>
+                          </TableRow>
+                        ) : formData.urunler.map((urun, index) => (
+                          <TableRow key={urun.id + index}>
+                            <TableCell>{formatUrunDetay(urun)}</TableCell>
+                            <TableCell>{urun.adet} {urun.birim}</TableCell>
+                            <TableCell>${formatNumber(Number(urun.birimFiyat) || 0)}</TableCell>
+                            <TableCell className="font-semibold">${formatNumber(Number(urun.toplamFiyat) || 0)}</TableCell>
+                            <TableCell className="text-right">
+                              <Button variant="ghost" size="icon" onClick={() => handleEditUrun(index)}><Edit className="h-4 w-4" /></Button>
+                              <Button variant="ghost" size="icon" onClick={() => handleRemoveUrun(index)}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+
+                <div className="flex justify-end mt-4 border-t pt-4">
+                  <div className="w-full max-w-sm space-y-2">
+                    <div className="flex justify-between"><span>Ara Toplam:</span><span>${formatNumber(formData.araToplam)}</span></div>
+                    <div className="flex justify-between text-red-600"><span>İndirim (%{formData.iskontoOrani}):</span><span>-${formatNumber(formData.indirimTutari)}</span></div>
+                    <div className="flex justify-between font-bold border-t pt-2"><span>KDV Öncesi Tutar:</span><span>${formatNumber(formData.araToplam - formData.indirimTutari)}</span></div>
+                    <div className="flex justify-between"><span>KDV (%{formData.kdvOrani}):</span><span>${formatNumber(formData.kdvTutari)}</span></div>
+                    <div className="flex justify-between font-bold text-lg border-t pt-2"><span>Genel Toplam:</span><span>${formatNumber(formData.genelToplam)}</span></div>
+                    <div className="flex justify-between font-bold"><span>Genel Toplam (TL):</span><span>{formatNumber(formData.genelToplamTL)} TL</span></div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 border-t pt-4">
+                  <div>
+                    <label className="text-sm font-medium">Ödeme Şekli</label>
+                    <Input value={formData.odemeSekli} onChange={e => setFormData({ ...formData, odemeSekli: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium">Teslim Koşulları</label>
+                    <Input value={formData.teslimKosullari} onChange={e => setFormData({ ...formData, teslimKosullari: e.target.value })} />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="text-sm font-medium">Proformaya Özel Notlar</label>
+                    <Textarea value={formData.notlar ?? ''} onChange={e => setFormData({ ...formData, notlar: e.target.value })} placeholder="Bu proformaya özel notlar..." />
+                  </div>
+                </div>
+
+              </div>
+              <DialogFooter>
+                <Button variant="secondary" onClick={handleCloseForm}>İptal</Button>
+                <Button onClick={handleSubmit}><Save className="mr-2 h-4 w-4" />{editingId ? 'Proformayı Güncelle' : 'Proformayı Kaydet'}</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+
+        </div>
+      )
+      }
+    </div >
   );
 }

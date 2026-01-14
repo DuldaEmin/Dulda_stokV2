@@ -8,14 +8,15 @@ import type { IcTalep as IcTalepType, UrunDetay, BoruStok, CubukStok } from '@/l
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
   Plus, X, Edit2, Check, Clock, Package as PackageIcon,
-  XCircle, Truck, Factory
+  XCircle, Truck, Factory, Archive, Search, ChevronLeft, Trash2, Eye
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Card, CardContent } from '@/components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   AlertDialog,
@@ -53,9 +54,45 @@ export function IcTalepler({ onMessage, permissions }: Props) {
 
 
   const { data: talepler, isLoading: loadingTalepler } = useCollection<IcTalepType>(taleplerQuery);
+  const archiveRef = useMemoFirebase(() => firestore ? query(collection(firestore, 'icTalepler'), where('durum', 'in', ['tamamlandi', 'iptal'])) : null, [firestore]);
+  const { data: archiveRequests, isLoading: loadingArchive } = useCollection<IcTalepType>(archiveRef);
 
   const [showForm, setShowForm] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const [archiveSearchTerm, setArchiveSearchTerm] = useState('');
+  const [archiveStartDate, setArchiveStartDate] = useState('');
+  const [archiveEndDate, setArchiveEndDate] = useState('');
+  const [archiveRequesterFilter, setArchiveRequesterFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedArchiveRequest, setSelectedArchiveRequest] = useState<IcTalepType | null>(null);
+
+  const archiveFilteredRequests = useMemo(() => {
+    if (!archiveRequests) return [];
+    return archiveRequests.filter(talep => {
+      const searchLower = archiveSearchTerm.toLowerCase();
+      // General Search
+      if (archiveSearchTerm) {
+        const matchesName = talep.talep_eden_kullanici_adi.toLowerCase().includes(searchLower);
+        const matchesType = talep.urun_tipi.toLowerCase().includes(searchLower);
+        // You might want to add more fields to search here if needed
+        if (!matchesName && !matchesType) return false;
+      }
+
+      // Date Range Filter
+      if (archiveStartDate) {
+        const start = new Date(archiveStartDate);
+        if (new Date(talep.talep_tarihi) < start) return false;
+      }
+      if (archiveEndDate) {
+        const end = new Date(archiveEndDate);
+        // Set end date to end of day
+        end.setHours(23, 59, 59, 999);
+        if (new Date(talep.talep_tarihi) > end) return false;
+      }
+
+      return true;
+    }).sort((a, b) => new Date(b.talep_tarihi).getTime() - new Date(a.talep_tarihi).getTime());
+  }, [archiveRequests, archiveSearchTerm, archiveStartDate, archiveEndDate]);
 
   const initialFormState = {
     urun_tipi: 'boru' as 'boru' | 'cubuk',
@@ -117,11 +154,39 @@ export function IcTalepler({ onMessage, permissions }: Props) {
       updateDocumentNonBlocking(docRef, updateData);
       onMessage('Talep güncellendi');
     } else {
-      addDocumentNonBlocking(baseTaleplerRef, {
-        ...dataToSave,
-        talep_tarihi: new Date().toISOString(),
-      });
-      onMessage('İç talep başarıyla oluşturuldu.');
+      // Create new request with Sequential ID logic
+      if (!firestore) return;
+
+      try {
+        await runTransaction(firestore, async (transaction) => {
+          const counterRef = doc(firestore, 'settings', 'counters');
+          const counterDoc = await transaction.get(counterRef);
+
+          let newCounter = 1;
+          if (counterDoc.exists()) {
+            const data = counterDoc.data();
+            newCounter = (data.internalRequestCount || 0) + 1;
+          }
+
+          // Format: DLDİ 001
+          const talepNo = `DLDİ ${newCounter.toString().padStart(3, '0')}`;
+
+          // Create the new request document
+          const newTalepRef = doc(collection(firestore, 'icTalepler'));
+          transaction.set(newTalepRef, {
+            ...dataToSave,
+            talep_tarihi: new Date().toISOString(),
+            talep_no: talepNo,
+          });
+
+          // Update the counter
+          transaction.set(counterRef, { internalRequestCount: newCounter }, { merge: true });
+        });
+        onMessage(`İç talep başarıyla oluşturuldu.`);
+      } catch (error: any) {
+        console.error("Error creating request:", error);
+        onMessage(`Hata oluştu: ${error.message}`);
+      }
     }
     resetForm();
   };
@@ -160,7 +225,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
           const queryConstraints: QueryConstraint[] = [];
           if (talep.urun_detay.cap) queryConstraints.push(where('cap', '==', talep.urun_detay.cap));
           if (talep.urun_detay.renk) queryConstraints.push(where('color', '==', talep.urun_detay.renk));
-          if (talep.urun_tipi === 'fcubuk' && talep.urun_detay.kabarcik) queryConstraints.push(where('bubble', '==', talep.urun_detay.kabarcik)); // Add bubble check for rods if needed, though strictly 'cubuk' might not standardly use it in stock query unless defined. kept as is for now or added if strict stock match needed. For now sticking to existing strict logic plus potential bubble.
+          if (talep.urun_tipi === 'cubuk' && talep.urun_detay.kabarcik) queryConstraints.push(where('bubble', '==', talep.urun_detay.kabarcik)); // Add bubble check for rods if needed, though strictly 'cubuk' might not standardly use it in stock query unless defined. kept as is for now or added if strict stock match needed. For now sticking to existing strict logic plus potential bubble.
 
           if (talep.urun_tipi === 'boru' && talep.urun_detay.kalinlik) {
             queryConstraints.push(where('thickness', '==', talep.urun_detay.kalinlik));
@@ -217,6 +282,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     const badges = {
       beklemede: { bg: 'bg-yellow-100 dark:bg-yellow-900/50', text: 'text-yellow-700 dark:text-yellow-300', icon: Clock },
       hazirlaniyor: { bg: 'bg-blue-100 dark:bg-blue-900/50', text: 'text-blue-700 dark:text-blue-300', icon: PackageIcon },
+      sevkiyata_hazir: { bg: 'bg-indigo-100 dark:bg-indigo-900/50', text: 'text-indigo-700 dark:text-indigo-300', icon: Truck },
       tamamlandi: { bg: 'bg-green-100 dark:bg-green-900/50', text: 'text-green-700 dark:text-green-300', icon: Check },
       iptal: { bg: 'bg-red-100 dark:bg-red-900/50', text: 'text-red-700 dark:text-red-300', icon: XCircle }
     };
@@ -234,6 +300,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     const labels = {
       beklemede: 'Beklemede',
       hazirlaniyor: 'Hazırlanıyor',
+      sevkiyata_hazir: 'Teslim Bekliyor',
       tamamlandi: 'Tamamlandı',
       iptal: 'İptal'
     };
@@ -282,9 +349,16 @@ export function IcTalepler({ onMessage, permissions }: Props) {
             )}
             {currentUser?.permissions.icTalepler.edit && talep.durum === 'hazirlaniyor' && permissions.edit && (
               <>
-                <Button onClick={() => handleStatusChange(talep.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700"><Truck size={14} /> Tamamla</Button>
+                <Button onClick={() => handleStatusChange(talep.id, 'sevkiyata_hazir')} size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white"><Truck size={14} /> Teslim Et</Button>
                 <Button onClick={() => handleStatusChange(talep.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
               </>
+            )}
+            {/* Logic for 'Tamamla' (Confirm Receipt) - likely available to Viewers (Requesters) or Admins? 
+                Assuming the Requester confirms receipt. Or anyone with Edit. 
+                Let's use Edit permission for now as a safe default, or View if it's their own? 
+                Keeping uniform with permissions.edit */}
+            {talep.durum === 'sevkiyata_hazir' && (permissions.edit || currentUser?.firebaseUid === talep.talep_eden_kullanici_id) && (
+              <Button onClick={() => handleStatusChange(talep.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700 w-full"><Check size={14} className="mr-2" /> Teslim Aldım (Tamamla)</Button>
             )}
             {permissions.edit && talep.durum === 'beklemede' && <Button onClick={() => handleEdit(talep)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
             {permissions.delete && (
@@ -316,11 +390,166 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     return <div className="text-center py-8 text-muted-foreground">Yükleniyor...</div>;
   }
 
+  if (showArchive) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" className="pl-0" onClick={() => setShowArchive(false)}>
+            <ChevronLeft className="mr-2 h-4 w-4" /> Geri Dön (Aktif Talepler)
+          </Button>
+          <h2 className="text-2xl font-bold flex items-center gap-2"><Archive /> İç Talep Arşivi</h2>
+        </div>
+
+        <div className="bg-white dark:bg-zinc-900 p-4 rounded-lg shadow-sm border space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Başlangıç Tarihi</label>
+              <Input type="date" value={archiveStartDate} onChange={(e) => setArchiveStartDate(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Bitiş Tarihi</label>
+              <Input type="date" value={archiveEndDate} onChange={(e) => setArchiveEndDate(e.target.value)} />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Talep Eden / Ürün</label>
+              <Input placeholder="İsim veya ürün tipi ile ara..." value={archiveSearchTerm} onChange={(e) => setArchiveSearchTerm(e.target.value)} />
+            </div>
+          </div>
+
+          <Card>
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Talep Eden</TableHead>
+                      <TableHead>Ürün</TableHead>
+                      <TableHead>Adet</TableHead>
+                      <TableHead>Detay</TableHead>
+                      <TableHead>Talep Tarihi</TableHead>
+                      <TableHead>Durum</TableHead>
+                      <TableHead className="text-right">İşlemler</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {archiveFilteredRequests.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center h-24 text-muted-foreground">
+                          Arşivde kayıt bulunamadı.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      archiveFilteredRequests.map(talep => (
+                        <TableRow key={talep.id}>
+                          <TableCell>{talep.talep_eden_kullanici_adi}</TableCell>
+                          <TableCell className="uppercase">{talep.urun_tipi}</TableCell>
+                          <TableCell>{talep.adet}</TableCell>
+                          <TableCell className="text-xs">
+                            <div className="flex flex-col gap-1">
+                              {talep.urun_detay.cap && <span>Çap: Ø{talep.urun_detay.cap}</span>}
+                              {talep.urun_detay.kalinlik && <span>Et: {talep.urun_detay.kalinlik}</span>}
+                              {talep.urun_detay.uzunluk && <span>Boy: {talep.urun_detay.uzunluk}</span>}
+                              {talep.urun_detay.renk && <span>Renk: {talep.urun_detay.renk}</span>}
+                            </div>
+                          </TableCell>
+                          <TableCell>{new Date(talep.talep_tarihi).toLocaleDateString()}</TableCell>
+                          <TableCell>
+                            {talep.durum === 'iptal'
+                              ? <span className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded dark:bg-red-900/30 dark:text-red-300">İptal</span>
+                              : <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded dark:bg-green-900/30 dark:text-green-300">Tamamlandı</span>}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <Button variant="outline" size="sm" onClick={() => setSelectedArchiveRequest(talep)}>
+                                <Eye size={16} className="mr-2" /> İncele
+                              </Button>
+                              {permissions.delete && currentUser?.username === 'admin' && (
+                                <AlertDialog>
+                                  <AlertDialogTrigger asChild>
+                                    <Button variant="ghost" size="icon" className="text-red-500 hover:text-red-700 hover:bg-red-50">
+                                      <Trash2 size={16} />
+                                    </Button>
+                                  </AlertDialogTrigger>
+                                  <AlertDialogContent>
+                                    <AlertDialogHeader>
+                                      <AlertDialogTitle>Arşivden Sil?</AlertDialogTitle>
+                                      <AlertDialogDescription>Bu işlem geri alınamaz. Kayıt kalıcı olarak silinecektir.</AlertDialogDescription>
+                                    </AlertDialogHeader>
+                                    <AlertDialogFooter>
+                                      <AlertDialogCancel>İptal</AlertDialogCancel>
+                                      <AlertDialogAction onClick={() => handleDelete(talep.id)} className="bg-red-600 hover:bg-red-700">Sil</AlertDialogAction>
+                                    </AlertDialogFooter>
+                                  </AlertDialogContent>
+                                </AlertDialog>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Details Dialog */}
+          <Dialog open={!!selectedArchiveRequest} onOpenChange={(open) => !open && setSelectedArchiveRequest(null)}>
+            <DialogContent className="max-w-3xl">
+              <DialogHeader>
+                <DialogTitle>İç Talep Detayı: {selectedArchiveRequest?.talep_no || '-'}</DialogTitle>
+                <DialogDescription>{selectedArchiveRequest?.talep_eden_kullanici_adi}</DialogDescription>
+              </DialogHeader>
+              {selectedArchiveRequest && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4 text-sm border p-4 rounded-md">
+                    <div><span className="font-semibold">Talep Eden:</span> {selectedArchiveRequest.talep_eden_kullanici_adi}</div>
+                    <div><span className="font-semibold">Tarih:</span> {new Date(selectedArchiveRequest.talep_tarihi).toLocaleString()}</div>
+                    <div><span className="font-semibold">Ürün Tipi:</span> <span className="uppercase">{selectedArchiveRequest.urun_tipi}</span></div>
+                    <div><span className="font-semibold">Adet:</span> {selectedArchiveRequest.adet}</div>
+                    <div><span className="font-semibold">Durum:</span> {selectedArchiveRequest.durum}</div>
+                    {selectedArchiveRequest.teslim_tarihi && <div><span className="font-semibold">Teslim Tarihi:</span> {new Date(selectedArchiveRequest.teslim_tarihi).toLocaleDateString()}</div>}
+                  </div>
+
+                  <div className="border rounded-md p-4">
+                    <h4 className="font-semibold mb-2 text-sm">Ürün Detayları</h4>
+                    <div className="grid grid-cols-2 gap-2 text-sm">
+                      {selectedArchiveRequest.urun_detay.cap && <div><span className="text-muted-foreground">Çap:</span> Ø{selectedArchiveRequest.urun_detay.cap}</div>}
+                      {selectedArchiveRequest.urun_detay.kalinlik && <div><span className="text-muted-foreground">Kalınlık (Et):</span> {selectedArchiveRequest.urun_detay.kalinlik} mm</div>}
+                      {selectedArchiveRequest.urun_detay.uzunluk && <div><span className="text-muted-foreground">Boy:</span> {selectedArchiveRequest.urun_detay.uzunluk} mm</div>}
+                      {selectedArchiveRequest.urun_detay.renk && <div><span className="text-muted-foreground">Renk:</span> {selectedArchiveRequest.urun_detay.renk}</div>}
+                      {selectedArchiveRequest.urun_detay.kabarcik && <div><span className="text-muted-foreground">Kabarcık:</span> {selectedArchiveRequest.urun_detay.kabarcik === 'var' ? 'Var' : 'Yok'}</div>}
+                    </div>
+                  </div>
+
+                  {selectedArchiveRequest.notlar && (
+                    <div className="bg-muted p-3 rounded text-sm">
+                      <span className="font-semibold">Notlar:</span> {selectedArchiveRequest.notlar}
+                    </div>
+                  )}
+                </div>
+              )}
+              <DialogFooter>
+                <Button onClick={() => setSelectedArchiveRequest(null)}>Kapat</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-2xl font-bold">İç Talep Yönetimi</h2>
-        {permissions.add && <Button onClick={() => { resetForm(); setShowForm(true); }}><Plus size={20} /> Yeni Talep</Button>}
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setShowArchive(true)}>
+            <Archive className="mr-2 h-4 w-4" /> Arşiv
+          </Button>
+          {permissions.add && <Button onClick={() => { resetForm(); setShowForm(true); }}><Plus size={20} /> Yeni Talep</Button>}
+        </div>
       </div>
 
       <Dialog open={showForm} onOpenChange={setShowForm}>
@@ -406,11 +635,12 @@ export function IcTalepler({ onMessage, permissions }: Props) {
         </DialogContent>
       </Dialog>
 
+
       <Tabs defaultValue="beklemede" className="w-full">
         <TabsList>
           <TabsTrigger value="beklemede">Beklemede ({talepler?.filter(s => s.durum === 'beklemede').length ?? 0})</TabsTrigger>
           <TabsTrigger value="hazirlaniyor">Hazırlanıyor ({talepler?.filter(s => s.durum === 'hazirlaniyor').length ?? 0})</TabsTrigger>
-          <TabsTrigger value="tamamlandi">Geçmiş ({talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).length ?? 0})</TabsTrigger>
+          <TabsTrigger value="teslim_edilenler">Teslim Bekleyen ({talepler?.filter(s => s.durum === 'sevkiyata_hazir').length ?? 0})</TabsTrigger>
         </TabsList>
         <TabsContent value="beklemede" className="pt-4 grid gap-4">
           {talepler?.filter(s => s.durum === 'beklemede').map(renderTalepKarti)}
@@ -420,9 +650,9 @@ export function IcTalepler({ onMessage, permissions }: Props) {
           {talepler?.filter(s => s.durum === 'hazirlaniyor').map(renderTalepKarti)}
           {(talepler?.filter(s => s.durum === 'hazirlaniyor').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Hazırlanan talep yok.</p>}
         </TabsContent>
-        <TabsContent value="tamamlandi" className="pt-4 grid gap-4">
-          {talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).map(renderTalepKarti)}
-          {(talepler?.filter(s => ['tamamlandi', 'iptal'].includes(s.durum)).length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Geçmiş talep yok.</p>}
+        <TabsContent value="teslim_edilenler" className="pt-4 grid gap-4">
+          {talepler?.filter(s => s.durum === 'sevkiyata_hazir').map(renderTalepKarti)}
+          {(talepler?.filter(s => s.durum === 'sevkiyata_hazir').length ?? 0) === 0 && <p className="text-center text-muted-foreground py-8">Teslim bekleyen talep yok.</p>}
         </TabsContent>
       </Tabs>
     </div>
