@@ -64,6 +64,10 @@ export interface Siparis {
   olusturan_kullanici?: string;
   proforma_no?: string;
   isIcTalep?: boolean; // UI flag for Internal Requests
+  talep_no?: string;
+  revision_pending?: boolean;
+  last_revision_date?: string;
+  previous_data?: any; // Using any to be flexible or Partial<Siparis>
 }
 
 export interface IcTalep {
@@ -78,6 +82,9 @@ export interface IcTalep {
   teslim_tarihi?: string;
   notlar?: string;
   talep_no?: string; // e.g. DLDİ-001
+  revision_pending?: boolean;
+  last_revision_date?: string;
+  previous_data?: Partial<IcTalep>; // Snapshot of data before revision
 }
 
 export interface FiyatListesiUrunu {

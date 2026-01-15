@@ -10,7 +10,7 @@ import type { Siparis as SiparisType, UrunDetay, Musteri, SiparisUrun, IcTalep, 
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
   Plus, X, Edit2, Check, Clock, Package as PackageIcon,
-  XCircle, Truck, User, Search, Eye, Trash2, CalendarClock, FileDown, Square, Archive, ChevronLeft
+  XCircle, Truck, User, Search, Archive, Trash2, Edit, FileText, FileDown, CheckSquare, Square, Minus, CalendarClock, Eye, ChevronLeft
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -225,13 +225,28 @@ export function Siparisler({ onMessage, permissions }: Props) {
     if (editingId) {
       const docRef = doc(firestore, 'siparisler', editingId);
       const originalOrder = siparisler?.find(s => s.id === editingId);
-      const updateData = {
+
+      const isPreparing = originalOrder?.durum === 'hazirlaniyor';
+
+      const updateData: any = {
         ...dataToSave,
         durum: originalOrder?.durum || 'beklemede',
         olusturan_kullanici: originalOrder?.olusturan_kullanici || currentUser?.username, // Keep original creator on edit
       };
+
+      // Revision Logic for Sales Orders
+      if (isPreparing) {
+        updateData.revision_pending = true;
+        updateData.last_revision_date = new Date().toISOString();
+        updateData.previous_data = {
+          urunler: originalOrder?.urunler,
+          notlar: originalOrder?.notlar,
+          teslim_tarihi: originalOrder?.teslim_tarihi
+        };
+      }
+
       updateDocumentNonBlocking(docRef, updateData);
-      onMessage('Sipariş güncellendi');
+      onMessage(isPreparing ? 'Sipariş revize edildi, üretim onayı bekleniyor.' : 'Sipariş güncellendi');
     } else {
       addDocumentNonBlocking(siparislerRef, {
         ...dataToSave,
@@ -341,6 +356,53 @@ export function Siparisler({ onMessage, permissions }: Props) {
     onMessage('Sipariş silindi');
   };
 
+  const handleApproveRevision = async (id: string) => {
+    if (!firestore) return;
+
+    // Check if it is internal request or standard order
+    const internalRequest = icTalepler?.find(t => t.id === id);
+    if (internalRequest) {
+      const talepRef = doc(firestore, 'icTalepler', id);
+      updateDocumentNonBlocking(talepRef, { revision_pending: false });
+      onMessage('Revizyon onaylandı, üretime devam edilebilir.');
+    } else {
+      // Standard Order
+      const siparisRef = doc(firestore, 'siparisler', id);
+      updateDocumentNonBlocking(siparisRef, { revision_pending: false });
+      onMessage('Sipariş revizyonu onaylandı.');
+    }
+  };
+
+  // Helper to render diff value
+  const RenderDiff = ({ oldVal, newVal, label, suffix = '' }: { oldVal: any, newVal: any, label: string, suffix?: string }) => {
+    if (oldVal === newVal || (oldVal === undefined && newVal === undefined)) {
+      return <p><strong>{label}:</strong> {newVal} {suffix}</p>;
+    }
+    return (
+      <div className="flex flex-col sm:flex-row sm:gap-2">
+        <p className="opacity-50 line-through text-xs sm:text-sm"><strong>{label}:</strong> {oldVal || '-'} {suffix}</p>
+        <p className="text-green-600 font-bold"><strong>{label}:</strong> {newVal || '-'} {suffix} (YENİ)</p>
+      </div>
+    );
+  };
+
+  // Helper for Detail Diff
+  const RenderDetailDiff = ({ oldDetay, newDetay, tip }: { oldDetay: UrunDetay, newDetay: UrunDetay, tip: string }) => {
+    // If complete match or no old data, return standard view
+    const oldStr = formatUrunDetay({ urun_tipi: tip as any, urun_detay: oldDetay || {}, adet: 0 } as any).split(' - ')[1];
+    const newStr = formatUrunDetay({ urun_tipi: tip as any, urun_detay: newDetay, adet: 0 } as any).split(' - ')[1];
+
+    if (oldStr === newStr) return <li>{formatUrunDetay({ urun_tipi: tip as any, urun_detay: newDetay, adet: 0 } as any)}</li>;
+
+    return (
+      <div className="flex flex-col gap-1 mt-1 p-2 bg-yellow-50 dark:bg-yellow-900/10 rounded border border-yellow-200 dark:border-yellow-800">
+        <span className="text-xs font-semibold text-muted-foreground">Detay Değişikliği:</span>
+        <span className="line-through opacity-60 text-xs">{oldStr}</span>
+        <span className="text-sm font-bold text-green-600 block">{newStr}</span>
+      </div>
+    );
+  };
+
   const filteredSiparisler = useMemo(() => {
     // 1. Normalize Siparisler
     const normalizedSiparisler = siparisler?.map(s => ({ ...s, isIcTalep: false })) ?? [];
@@ -366,7 +428,10 @@ export function Siparisler({ onMessage, permissions }: Props) {
         notlar: t.notlar,
         olusturan_kullanici: t.talep_eden_kullanici_adi,
         isIcTalep: true,
-        talep_no: t.talep_no // Make sure to map this new field
+        talep_no: t.talep_no, // Make sure to map this new field
+        revision_pending: t.revision_pending,
+        last_revision_date: t.last_revision_date,
+        previous_data: t.previous_data
       };
       return mapped;
     }) ?? [];
@@ -493,11 +558,93 @@ export function Siparisler({ onMessage, permissions }: Props) {
                 {!isInternal && <p><strong>Sipariş No:</strong> {siparis.proforma_no || siparis.id.substring(0, 6)}</p>}
                 <div className="border-t pt-3 mt-3">
                   <h4 className="font-semibold text-foreground mb-2">{isInternal ? 'Talep Edilen Ürün:' : 'Ürünler:'}</h4>
-                  <ul className="space-y-2 list-disc list-inside">
-                    {siparis.urunler.map((urun, index) => (
-                      <li key={index}>{formatUrunDetay(urun)}</li>
-                    ))}
-                  </ul>
+
+                  {siparis.previous_data ? (
+                    <div className="grid grid-cols-1 gap-2 text-sm text-muted-foreground mr-10 relative">
+                      {/* If Standard Order, we compare arrays of products. Complex diff. 
+                            For simplicity, we can just say "Detailed changed" or try to map by index if possible.
+                            For IcTalep it is single product mostly (mapped as array though).
+                        */}
+
+                      {isInternal ? (
+                        // Internal Request Diff Logic (Single Item mostly)
+                        siparis.urunler.map((urun, index) => (
+                          <div key={index}>
+                            <RenderDiff oldVal={siparis.previous_data.adet} newVal={urun.adet} label="Adet" />
+                            <RenderDetailDiff oldDetay={siparis.previous_data.urun_detay} newDetay={urun.urun_detay} tip={urun.urun_tipi} />
+                          </div>
+                        ))
+                      ) : (
+                        // Standard Order Diff Logic
+                        <div className="bg-yellow-50/50 p-2 rounded border border-yellow-100">
+                          <p className="text-xs font-bold text-orange-600 mb-1">Değişiklik Özeti ({new Date(siparis.last_revision_date || '').toLocaleTimeString()}):</p>
+                          <ul className="list-inside text-xs mb-2 space-y-1">
+                            {(() => {
+                              const oldProducts = siparis.previous_data.urunler || [];
+                              const newProducts = siparis.urunler || [];
+                              const maxLen = Math.max(oldProducts.length, newProducts.length);
+                              const diffs = [];
+
+                              for (let i = 0; i < maxLen; i++) {
+                                const oldP = oldProducts[i];
+                                const newP = newProducts[i];
+
+                                if (!oldP && newP) {
+                                  // Added
+                                  diffs.push(
+                                    <li key={i} className="text-green-600 font-semibold flex items-center gap-1">
+                                      <Plus size={12} /> {formatUrunDetay(newP)} (Yeni Eklendi)
+                                    </li>
+                                  );
+                                } else if (oldP && !newP) {
+                                  // Removed
+                                  diffs.push(
+                                    <li key={i} className="text-red-500 line-through opacity-70 flex items-center gap-1">
+                                      <Minus size={12} /> {formatUrunDetay(oldP)} (Silindi)
+                                    </li>
+                                  );
+                                } else {
+                                  // Modified or Same
+                                  const oldStr = formatUrunDetay(oldP);
+                                  const newStr = formatUrunDetay(newP);
+                                  if (oldStr !== newStr) {
+                                    diffs.push(
+                                      <li key={i} className="flex flex-col gap-0.5">
+                                        <span className="text-red-500 line-through opacity-70 text-[10px]">{oldStr}</span>
+                                        <span className="text-green-600 font-semibold flex items-center gap-1"><Edit2 size={10} /> {newStr}</span>
+                                      </li>
+                                    );
+                                  } else {
+                                    // Unchanged - optionally hide or show grey
+                                    diffs.push(
+                                      <li key={i} className="text-muted-foreground opacity-60">
+                                        {newStr}
+                                      </li>
+                                    );
+                                  }
+                                }
+                              }
+                              return diffs;
+                            })()}
+                          </ul>
+                        </div>
+                      )}
+
+                      {/* Notes Diff */}
+                      {(siparis.previous_data.notlar !== siparis.notlar) && (
+                        <div className="col-span-2 mt-2">
+                          <span className="line-through opacity-50 text-xs block">Eski Not: {siparis.previous_data.notlar || '-'}</span>
+                          <span className="font-bold text-green-600 block">Yeni Not: {siparis.notlar}</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <ul className="space-y-2 list-disc list-inside">
+                      {siparis.urunler.map((urun, index) => (
+                        <li key={index}>{formatUrunDetay(urun)}</li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 <p><strong>{isInternal ? 'Talep Tarihi:' : 'Sipariş Tarihi:'}</strong> {new Date(siparis.siparis_tarihi).toLocaleString('tr-TR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
                 {siparis.teslim_tarihi && (
@@ -525,13 +672,35 @@ export function Siparisler({ onMessage, permissions }: Props) {
                   <Button onClick={() => handleStatusChange(siparis.id, 'iptal')} size="sm" variant="destructive"><XCircle size={14} /> İptal</Button>
                 </>
               )}
-              {siparis.durum === 'hazirlaniyor' && (permissions.edit || (isInternal && currentUser?.permissions.icTalepler.edit)) && (
+              {/* Revision Warning (Internal Only) */}
+              {siparis.durum === 'hazirlaniyor' && siparis.revision_pending && (
+                <div className="bg-red-100 border border-red-400 text-red-700 px-3 py-2 rounded relative mb-2 animate-pulse dark:bg-red-900/50 dark:border-red-600 dark:text-red-200">
+                  <strong className="block font-bold items-center flex gap-2"><XCircle size={16} /> DİKKAT: REVİZE EDİLDİ</strong>
+                  <span className="text-xs">Sipariş detayları değiştirildi. Lütfen kontrol edin.</span>
+
+                  {permissions.edit && (
+                    <Button onClick={() => handleApproveRevision(siparis.id)} size="sm" variant="destructive" className="w-full mt-2">
+                      Revizyonu Onayla
+                    </Button>
+                  )}
+
+                  {!permissions.edit && siparis.olusturan_kullanici === currentUser?.username && (
+                    <div className="mt-2 text-xs font-semibold bg-white/50 p-1 rounded text-center">
+                      Revizyon onayı bekleniyor...
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {siparis.durum === 'hazirlaniyor' && (permissions.edit || (isInternal && currentUser?.permissions.icTalepler.edit)) && !siparis.revision_pending && (
                 <>
-                  <Button onClick={() => handleStatusChange(siparis.id, 'sevkiyata_hazir')} size="sm" className="bg-green-600 hover:bg-green-700"><Check size={14} /> {isInternal ? 'Teslim Et' : 'Üretimi Tamamla'}</Button>
+                  <Button onClick={() => handleStatusChange(siparis.id, 'sevkiyata_hazir')} size="sm" className="bg-green-600 hover:bg-green-700"><Check size={14} /> {isInternal ? 'Üretimi Tamamla' : 'Üretimi Tamamla'}</Button>
                   {!isInternal && <Button onClick={() => handleEdit(siparis)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
-                  <Button onClick={() => handleStatusChange(siparis.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
+                  <Button onClick={() => handleStatusChange(siparis.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklemeye Al</Button>
                 </>
               )}
+
+
 
               {/* Delete button logic simplified for merged view */}
               {permissions.delete && (
@@ -556,7 +725,7 @@ export function Siparisler({ onMessage, permissions }: Props) {
             </div>
           </div>
         </CardContent>
-      </Card>
+      </Card >
     );
   };
 

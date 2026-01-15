@@ -8,7 +8,7 @@ import type { Proforma as ProformaType, ProformaUrun, Musteri, ProformaAyar, Ban
 import type { ActionPermissions } from '@/contexts/AuthContext';
 import {
   Circle, DollarSign, ChevronDown, Save, Search, Eye, Percent, Settings, Upload, PlusCircle, CalendarClock, Truck, Archive, ChevronLeft,
-  FileText, Plus, Trash2, Edit, Check, CheckCircle, User, FileDown
+  FileText, Plus, Trash2, Edit, Check, CheckCircle, User, FileDown, Clock
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -329,6 +329,86 @@ function ProformaContent({ onMessage, permissions }: Props) {
       return typeMatch && capMatch;
     }) ?? [];
   }, [fiyatListesi, urunTipiFilter, capFilter]);
+
+  // --- REVISION STATE & LOGIC ---
+  const [isRevisionOpen, setIsRevisionOpen] = useState(false);
+  const [editingRevisionId, setEditingRevisionId] = useState<string | null>(null);
+  const [revisionFormData, setRevisionFormData] = useState<Partial<Siparis>>({});
+  const initialRevisionUrunState = {
+    urun_id: '', adet: 1, birim: 'Adet', urun_tipi: 'boru' as 'boru' | 'cubuk', urun_detay: { cap: '', kalinlik: '', renk: '', uzunluk: '' }
+  };
+  const [revisionNewUrun, setRevisionNewUrun] = useState<any>(initialRevisionUrunState);
+  const [revisionEditingUrunIndex, setRevisionEditingUrunIndex] = useState<number | null>(null);
+
+  const handleOpenRevision = (siparis: Siparis) => {
+    setEditingRevisionId(siparis.id);
+    setRevisionFormData({
+      musteri_id: siparis.musteri_id,
+      musteri_adi: siparis.musteri_adi,
+      urunler: [...siparis.urunler],
+      notlar: siparis.notlar || '',
+      teslim_tarihi: siparis.teslim_tarihi || ''
+    });
+    setRevisionNewUrun(initialRevisionUrunState);
+    setRevisionEditingUrunIndex(null);
+    setIsRevisionOpen(true);
+  };
+
+  const handleRevisionUrunSubmit = () => {
+    let urunToSubmit = { ...revisionNewUrun };
+    // Normalize fields
+    if (!urunToSubmit.urun_detay.cap) urunToSubmit.urun_detay.cap = '';
+
+    let urunler = [...(revisionFormData.urunler || [])];
+    if (revisionEditingUrunIndex !== null) {
+      urunler[revisionEditingUrunIndex] = urunToSubmit;
+    } else {
+      urunler.push(urunToSubmit);
+    }
+    setRevisionFormData({ ...revisionFormData, urunler });
+    setRevisionNewUrun(initialRevisionUrunState);
+    setRevisionEditingUrunIndex(null);
+  }
+
+  const handleEditRevisionUrun = (index: number) => {
+    setRevisionEditingUrunIndex(index);
+    const urun = revisionFormData.urunler![index];
+    setRevisionNewUrun({
+      urun_id: (urun as any).id || '',
+      adet: urun.adet,
+      birim: (urun as any).birim || 'Adet',
+      urun_tipi: urun.urun_tipi,
+      urun_detay: { ...urun.urun_detay }
+    });
+  }
+
+  const handleRevisionSubmit = async () => {
+    if (revisionEditingUrunIndex !== null) {
+      const confirmDiscard = window.confirm("Düzenlemekte olduğunuz ürünü güncellemediniz! \n\n'Tamam' derseniz: Değişiklikler KAYDEDİLMEDEN revizyon gönderilir.\n'İptal' derseniz: İşlem durur, geri dönüp 'Güncelle' butonuna basabilirsiniz.");
+      if (!confirmDiscard) return;
+    }
+    if (!editingRevisionId || !revisionFormData.musteri_id) return;
+    const docRef = doc(firestore!, 'siparisler', editingRevisionId);
+    const originalOrder = sevkiyatSiparisleri?.find(s => s.id === editingRevisionId);
+
+    const updateData = {
+      urunler: revisionFormData.urunler,
+      notlar: revisionFormData.notlar,
+      teslim_tarihi: revisionFormData.teslim_tarihi,
+      // Trigger Revision Flag
+      revision_pending: true,
+      last_revision_date: new Date().toISOString(),
+      previous_data: {
+        urunler: originalOrder?.urunler,
+        notlar: originalOrder?.notlar,
+        teslim_tarihi: originalOrder?.teslim_tarihi
+      }
+    };
+
+    await updateDocumentNonBlocking(docRef, updateData);
+    setIsRevisionOpen(false);
+    onMessage('Sipariş revize edildi. Üretim onayı bekleniyor.');
+  }
 
 
   const calculateTotals = useCallback((urunler: ProformaUrun[], kdvOrani: number, dolarKuru: number, iskontoOrani: number) => {
@@ -966,6 +1046,17 @@ function ProformaContent({ onMessage, permissions }: Props) {
                           <div className="text-xs text-muted-foreground mt-1">
                             {new Date(siparis.siparis_tarihi).toLocaleDateString()}
                           </div>
+                          {siparis.revision_pending && (
+                            <div className="mt-2 text-xs text-center font-bold text-orange-600 bg-orange-50 p-1 rounded border border-orange-200">
+                              <Clock className="inline-block w-3 h-3 mr-1" />
+                              Revizyon Onayı Bekleniyor
+                            </div>
+                          )}
+                          {!siparis.revision_pending && permissions.edit && (
+                            <Button onClick={() => handleOpenRevision(siparis)} size="sm" variant="outline" className="mt-2 w-full border-orange-200 hover:bg-orange-100 hover:text-orange-700">
+                              <Edit size={14} className="mr-2" /> Düzenle
+                            </Button>
+                          )}
                         </div>
                       </CardContent>
                     </Card>
@@ -1042,15 +1133,16 @@ function ProformaContent({ onMessage, permissions }: Props) {
                           <User className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
+                      <PopoverContent className="w-[400px] p-0 z-[1500]" align="start">
                         <Command>
                           <CommandInput placeholder="Müşteri ara..." />
-                          <CommandList><CommandEmpty>Müşteri bulunamadı.</CommandEmpty>
+                          <CommandList>
+                            <CommandEmpty>Müşteri bulunamadı.</CommandEmpty>
                             <CommandGroup>
                               {musteriler?.map(m => (
-                                <CommandItem key={m.id} value={m.ad} onSelect={() => handleMusteriSelect(m.id)}>
-                                  <Check className={cn("mr-2 h-4 w-4", formData.musteriId === m.id ? "opacity-100" : "opacity-0")} />
-                                  {m.ad}
+                                <CommandItem key={m.id} value={m.ad} onSelect={() => handleMusteriSelect(m.id)} className="border-b last:border-0 cursor-pointer">
+                                  <Check className={cn("mr-2 h-4 w-4 shrink-0", formData.musteriId === m.id ? "opacity-100" : "opacity-0")} />
+                                  <span className="truncate">{m.ad}</span>
                                 </CommandItem>
                               ))}
                             </CommandGroup>
@@ -1221,6 +1313,94 @@ function ProformaContent({ onMessage, permissions }: Props) {
         </div>
       )
       }
+
+      <Dialog open={isRevisionOpen} onOpenChange={setIsRevisionOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Sipariş Revizyonu (Düzenle)</DialogTitle>
+            <DialogDescription>
+              Dikkat: Yaptığınız değişiklikler "Revizyon" olarak işaretlenecek ve üretim onayı gerektirecektir.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-4 space-y-4 max-h-[70vh] overflow-y-auto pr-2">
+            <div className="p-3 my-4 rounded-md border bg-muted/50 space-y-3">
+              <h3 className="font-semibold text-md">{revisionEditingUrunIndex !== null ? 'Ürünü Güncelle' : 'Ürün Ekle'}</h3>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
+                <div className="space-y-1">
+                  <label className='text-xs'>Tip</label>
+                  <Select value={revisionNewUrun.urun_tipi} onValueChange={(v) => setRevisionNewUrun({ ...revisionNewUrun, urun_tipi: v })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="boru">Boru</SelectItem>
+                      <SelectItem value="cubuk">Çubuk</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label className='text-xs'>Adet</label>
+                  <Input type="number" value={revisionNewUrun.adet} onChange={(e) => setRevisionNewUrun({ ...revisionNewUrun, adet: parseInt(e.target.value) || 1 })} min="1" />
+                </div>
+                <div className="space-y-1">
+                  <label className='text-xs'>Çap</label>
+                  <Input value={revisionNewUrun.urun_detay.cap} onChange={(e) => setRevisionNewUrun({ ...revisionNewUrun, urun_detay: { ...revisionNewUrun.urun_detay, cap: e.target.value } })} />
+                </div>
+                {revisionNewUrun.urun_tipi === 'boru' && (
+                  <div className="space-y-1">
+                    <label className='text-xs'>Kalınlık</label>
+                    <Input value={revisionNewUrun.urun_detay.kalinlik} onChange={(e) => setRevisionNewUrun({ ...revisionNewUrun, urun_detay: { ...revisionNewUrun.urun_detay, kalinlik: e.target.value } })} />
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <label className='text-xs'>Renk</label>
+                  <Input value={revisionNewUrun.urun_detay.renk} onChange={(e) => setRevisionNewUrun({ ...revisionNewUrun, urun_detay: { ...revisionNewUrun.urun_detay, renk: e.target.value } })} />
+                </div>
+                <div className="space-y-1">
+                  <label className='text-xs'>Boy</label>
+                  <Input value={revisionNewUrun.urun_detay.uzunluk} onChange={(e) => setRevisionNewUrun({ ...revisionNewUrun, urun_detay: { ...revisionNewUrun.urun_detay, uzunluk: e.target.value } })} />
+                </div>
+              </div>
+              <Button onClick={handleRevisionUrunSubmit} className="w-full">
+                {revisionEditingUrunIndex !== null ? 'Güncelle' : 'Ekle'}
+              </Button>
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
+              <h3 className="font-semibold">Ürün Listesi</h3>
+              <ul className="space-y-2">
+                {revisionFormData.urunler?.length === 0 ? (
+                  <li className="text-center text-muted-foreground py-4">Ürün yok.</li>
+                ) : revisionFormData.urunler?.map((urun, index) => (
+                  <li key={index} className="flex justify-between items-center bg-background p-2 rounded-md border text-sm">
+                    <span>{formatUrunDetayFiyatListesi({ urun_tipi: urun.urun_tipi, urun_detay: urun.urun_detay } as any)} - {urun.adet} Adet</span>
+                    <div className="flex gap-2">
+                      <Button variant="ghost" size="icon" onClick={() => handleEditRevisionUrun(index)}><Edit className="h-4 w-4" /></Button>
+                      <Button variant="ghost" size="icon" onClick={() => {
+                        const newUrunler = [...(revisionFormData.urunler || [])];
+                        newUrunler.splice(index, 1);
+                        setRevisionFormData({ ...revisionFormData, urunler: newUrunler });
+                      }}><Trash2 className="h-4 w-4 text-red-500" /></Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
+              <label className="text-sm font-medium">Teslim Tarihi</label>
+              <Input type="date" value={revisionFormData.teslim_tarihi || ''} onChange={(e) => setRevisionFormData({ ...revisionFormData, teslim_tarihi: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Notlar</label>
+              <Textarea value={revisionFormData.notlar || ''} onChange={(e) => setRevisionFormData({ ...revisionFormData, notlar: e.target.value })} placeholder="Revizyon notu..." />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setIsRevisionOpen(false)}>İptal</Button>
+            <Button onClick={handleRevisionSubmit} className="bg-orange-600 hover:bg-orange-700">Revize Et ve Onaya Gönder</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
     </div >
   );
 }

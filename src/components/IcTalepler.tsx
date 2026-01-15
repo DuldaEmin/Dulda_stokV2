@@ -145,14 +145,31 @@ export function IcTalepler({ onMessage, permissions }: Props) {
       if (!firestore) return;
       const docRef = doc(firestore, 'icTalepler', editingId);
       const originalTalep = talepler?.find(t => t.id === editingId);
-      const updateData = {
+
+      const isPreparing = originalTalep?.durum === 'hazirlaniyor';
+
+      const updateData: any = {
         ...dataToSave,
         talep_eden_kullanici_id: originalTalep?.talep_eden_kullanici_id || currentUser.firebaseUid,
         talep_eden_kullanici_adi: originalTalep?.talep_eden_kullanici_adi || currentUser.username,
         durum: originalTalep?.durum || 'beklemede',
       };
+
+      // If editing while in 'hazirlaniyor', mark as revision pending and save previous data
+      if (isPreparing) {
+        updateData.revision_pending = true;
+        updateData.last_revision_date = new Date().toISOString();
+        // Save relevant fields to previous_data
+        updateData.previous_data = {
+          adet: originalTalep?.adet,
+          urun_detay: originalTalep?.urun_detay,
+          notlar: originalTalep?.notlar,
+          teslim_tarihi: originalTalep?.teslim_tarihi
+        };
+      }
+
       updateDocumentNonBlocking(docRef, updateData);
-      onMessage('Talep güncellendi');
+      onMessage(isPreparing ? 'Talep revize edildi, üretim uyarılacak.' : 'Talep güncellendi');
     } else {
       // Create new request with Sequential ID logic
       if (!firestore) return;
@@ -271,6 +288,13 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     }
   };
 
+  const handleApproveRevision = async (id: string) => {
+    if (!firestore) return;
+    const talepRef = doc(firestore, 'icTalepler', id);
+    updateDocumentNonBlocking(talepRef, { revision_pending: false });
+    onMessage('Revizyon onaylandı, üretime devam edilebilir.');
+  };
+
   const handleDelete = async (id: string) => {
     if (!firestore) return;
     const docRef = doc(firestore, 'icTalepler', id);
@@ -307,6 +331,36 @@ export function IcTalepler({ onMessage, permissions }: Props) {
     return labels[durum as keyof typeof labels] || 'Bilinmiyor';
   };
 
+  // Helper to render diff value
+  const RenderDiff = ({ oldVal, newVal, label, suffix = '' }: { oldVal: any, newVal: any, label: string, suffix?: string }) => {
+    if (oldVal === newVal || (oldVal === undefined && newVal === undefined)) {
+      return <p><strong>{label}:</strong> {newVal} {suffix}</p>;
+    }
+    return (
+      <div className="flex flex-col sm:flex-row sm:gap-2">
+        <p className="opacity-50 line-through text-xs sm:text-sm"><strong>{label}:</strong> {oldVal || '-'} {suffix}</p>
+        <p className="text-green-600 font-bold"><strong>{label}:</strong> {newVal || '-'} {suffix} (YENİ)</p>
+      </div>
+    );
+  };
+
+  // Helper for Detail Diff
+  const RenderDetailDiff = ({ oldDetay, newDetay, tip }: { oldDetay: UrunDetay, newDetay: UrunDetay, tip: string }) => {
+    // If complete match or no old data, return standard view
+    const oldStr = formatUrunDetay(oldDetay || {}, tip);
+    const newStr = formatUrunDetay(newDetay, tip);
+
+    if (oldStr === newStr) return <p className="col-span-2"><strong>Detay:</strong> {newStr}</p>;
+
+    return (
+      <div className="col-span-2 flex flex-col gap-1 mt-1 p-2 bg-yellow-50 dark:bg-yellow-900/10 rounded border border-yellow-200 dark:border-yellow-800">
+        <span className="text-xs font-semibold text-muted-foreground">Detay Değişikliği:</span>
+        <span className="line-through opacity-60 text-xs">{oldStr}</span>
+        <span className="text-sm font-bold text-green-600 block">{newStr}</span>
+      </div>
+    );
+  };
+
   const formatUrunDetay = (detay: UrunDetay, tip: string) => {
     const parts = [];
     if (detay.cap) parts.push(`Ø${detay.cap}`);
@@ -325,19 +379,60 @@ export function IcTalepler({ onMessage, permissions }: Props) {
             <div className="flex items-center gap-3 mb-2">
               <h3 className="text-lg font-semibold">{talep.talep_eden_kullanici_adi}</h3>
               {getStatusBadge(talep.durum)}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-muted-foreground">
-              <p><strong>Ürün:</strong> {talep.urun_tipi === 'boru' ? 'Boru' : 'Çubuk'}</p>
-              <p><strong>Adet:</strong> {talep.adet}</p>
-              <p className="col-span-2"><strong>Detay:</strong> {formatUrunDetay(talep.urun_detay, talep.urun_tipi)}</p>
-              <p><strong>Talep Tarihi:</strong> {new Date(talep.talep_tarihi).toLocaleDateString('tr-TR')}</p>
-              {talep.teslim_tarihi && (
-                <p><strong>İstenen Teslim:</strong> {new Date(talep.teslim_tarihi).toLocaleDateString('tr-TR')}</p>
-              )}
-              {talep.notlar && (
-                <p className="col-span-2"><strong>Not:</strong> {talep.notlar}</p>
+              {/* Revision Approved Badge for Requester */}
+              {talep.previous_data && !(talep as any).revision_pending && (
+                <span className="bg-green-100 text-green-800 text-xs px-2 py-0.5 rounded border border-green-200 dark:bg-green-900/30 dark:text-green-300">
+                  Revizyon Onaylandı
+                </span>
               )}
             </div>
+
+            {(talep.previous_data) ? (
+              // Render Diff View if history exists
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-muted-foreground">
+                <p><strong>Ürün:</strong> {talep.urun_tipi === 'boru' ? 'Boru' : 'Çubuk'}</p>
+                <RenderDiff oldVal={talep.previous_data.adet} newVal={talep.adet} label="Adet" />
+
+                <RenderDetailDiff oldDetay={talep.previous_data.urun_detay as UrunDetay} newDetay={talep.urun_detay} tip={talep.urun_tipi} />
+
+                <p><strong>Talep Tarihi:</strong> {new Date(talep.talep_tarihi).toLocaleDateString('tr-TR')}</p>
+
+                {/* Date Diff */}
+                {(talep.previous_data.teslim_tarihi !== talep.teslim_tarihi) ? (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <span className="line-through opacity-50 text-xs">Eski Teslim: {talep.previous_data.teslim_tarihi ? new Date(talep.previous_data.teslim_tarihi).toLocaleDateString('tr-TR') : '-'}</span>
+                    <span className="font-bold text-green-600">Yeni Teslim: {talep.teslim_tarihi ? new Date(talep.teslim_tarihi).toLocaleDateString('tr-TR') : '-'}</span>
+                  </div>
+                ) : (
+                  talep.teslim_tarihi && <p><strong>İstenen Teslim:</strong> {new Date(talep.teslim_tarihi).toLocaleDateString('tr-TR')}</p>
+                )}
+
+                {/* Notes Diff */}
+                {(talep.previous_data.notlar !== talep.notlar) ? (
+                  <div className="col-span-2">
+                    <span className="line-through opacity-50 text-xs block">Eski Not: {talep.previous_data.notlar || '-'}</span>
+                    <span className="font-bold text-green-600 block">Yeni Not: {talep.notlar}</span>
+                  </div>
+                ) : (
+                  talep.notlar && <p className="col-span-2"><strong>Not:</strong> {talep.notlar}</p>
+                )}
+              </div>
+            ) : (
+              // Standard View
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-muted-foreground">
+                <p><strong>Ürün:</strong> {talep.urun_tipi === 'boru' ? 'Boru' : 'Çubuk'}</p>
+                <p><strong>Adet:</strong> {talep.adet}</p>
+                <p className="col-span-2"><strong>Detay:</strong> {formatUrunDetay(talep.urun_detay, talep.urun_tipi)}</p>
+                <p><strong>Talep Tarihi:</strong> {new Date(talep.talep_tarihi).toLocaleDateString('tr-TR')}</p>
+                {talep.teslim_tarihi && (
+                  <p><strong>İstenen Teslim:</strong> {new Date(talep.teslim_tarihi).toLocaleDateString('tr-TR')}</p>
+                )}
+                {talep.notlar && (
+                  <p className="col-span-2"><strong>Not:</strong> {talep.notlar}</p>
+                )}
+              </div>
+            )}
+
           </div>
 
           <div className="flex flex-col gap-2 ml-4">
@@ -347,10 +442,33 @@ export function IcTalepler({ onMessage, permissions }: Props) {
                 <Button onClick={() => handleStatusChange(talep.id, 'iptal')} size="sm" variant="destructive"><XCircle size={14} /> İptal</Button>
               </>
             )}
-            {currentUser?.permissions.icTalepler.edit && talep.durum === 'hazirlaniyor' && permissions.edit && (
+
+            {/* Revision Warning Block */}
+            {talep.durum === 'hazirlaniyor' && (talep as any).revision_pending && (
+              <div className="bg-red-100 border border-red-400 text-red-700 px-3 py-2 rounded relative mb-2 animate-pulse dark:bg-red-900/50 dark:border-red-600 dark:text-red-200">
+                <strong className="block font-bold items-center flex gap-2"><XCircle size={16} /> DİKKAT: REVİZE EDİLDİ</strong>
+                <span className="text-xs">Sipariş detayları değiştirildi. Lütfen kontrol edin.</span>
+
+                {/* Show Approve button ONLY if user is NOT the requester (i.e. Production/Admin) */}
+                {permissions.edit && currentUser?.firebaseUid !== talep.talep_eden_kullanici_id && (
+                  <Button onClick={() => handleApproveRevision(talep.id)} size="sm" variant="destructive" className="w-full mt-2">
+                    Revizyonu Onayla
+                  </Button>
+                )}
+
+                {/* Show Waiting Message if user IS the requester */}
+                {currentUser?.firebaseUid === talep.talep_eden_kullanici_id && (
+                  <div className="mt-2 text-xs font-semibold bg-white/50 p-1 rounded text-center">
+                    Revizyon onayı bekleniyor...
+                  </div>
+                )}
+              </div>
+            )}
+
+            {currentUser?.permissions.icTalepler.edit && talep.durum === 'hazirlaniyor' && permissions.edit && !(talep as any).revision_pending && (
               <>
-                <Button onClick={() => handleStatusChange(talep.id, 'sevkiyata_hazir')} size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white"><Truck size={14} /> Teslim Et</Button>
-                <Button onClick={() => handleStatusChange(talep.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklet</Button>
+                <Button onClick={() => handleStatusChange(talep.id, 'sevkiyata_hazir')} size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white"><Check size={14} className="mr-1" /> Üretimi Tamamla</Button>
+                <Button onClick={() => handleStatusChange(talep.id, 'beklemede')} size="sm" variant="secondary"><Clock size={14} /> Beklemeye Al</Button>
               </>
             )}
             {/* Logic for 'Tamamla' (Confirm Receipt) - likely available to Viewers (Requesters) or Admins? 
@@ -360,7 +478,7 @@ export function IcTalepler({ onMessage, permissions }: Props) {
             {talep.durum === 'sevkiyata_hazir' && (permissions.edit || currentUser?.firebaseUid === talep.talep_eden_kullanici_id) && (
               <Button onClick={() => handleStatusChange(talep.id, 'tamamlandi')} size="sm" className="bg-green-600 hover:bg-green-700 w-full"><Check size={14} className="mr-2" /> Teslim Aldım (Tamamla)</Button>
             )}
-            {permissions.edit && talep.durum === 'beklemede' && <Button onClick={() => handleEdit(talep)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
+            {permissions.edit && (talep.durum === 'beklemede' || talep.durum === 'hazirlaniyor') && <Button onClick={() => handleEdit(talep)} size="sm" variant="secondary"><Edit2 size={14} /> Düzenle</Button>}
             {permissions.delete && (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
